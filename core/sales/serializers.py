@@ -1,0 +1,558 @@
+from rest_framework import serializers
+from django.db.models import Sum
+from django.utils import timezone
+
+from companies.utils import get_default_company
+from products.models import Product
+from sales.models import Sale, SaleExpense, SaleItem, SaleReturn, SaleReturnItem
+from warehouses.models import Stock
+
+
+def validate_sale_stock_availability(warehouse, items_data):
+    if not warehouse or not items_data:
+        return
+
+    requested_by_product = {}
+    for item_data in items_data:
+        product = item_data['product']
+        requested_by_product[product.id] = requested_by_product.get(product.id, 0) + item_data['quantity']
+
+    stock_by_product = {
+        stock.product_id: stock
+        for stock in Stock.objects.filter(
+            warehouse=warehouse,
+            product_id__in=requested_by_product.keys(),
+        ).select_related('product')
+    }
+
+    errors = {}
+    for product_id, requested_quantity in requested_by_product.items():
+        stock = stock_by_product.get(product_id)
+        available_quantity = stock.available if stock else 0
+        if requested_quantity > available_quantity:
+            product = stock.product if stock else Product.objects.get(pk=product_id)
+            errors[str(product_id)] = (
+                f'Недостаточно остатка для товара "{product.name}". '
+                f'Доступно: {available_quantity:.2f}, требуется: {requested_quantity:.2f}.'
+            )
+
+    if errors:
+        raise serializers.ValidationError({'items': errors})
+
+
+class SaleItemSerializer(serializers.ModelSerializer):
+    """Serializer for sale item model."""
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    barcode = serializers.CharField(source='product.barcode', read_only=True)
+    unit = serializers.CharField(source='product.unit', read_only=True)
+    unit_display = serializers.CharField(source='product.get_unit_display', read_only=True)
+    product_barcode = serializers.CharField(write_only=True, required=False, allow_blank=False)
+    total = serializers.ReadOnlyField()
+
+    class Meta:
+        model = SaleItem
+        fields = (
+            'id', 'sale', 'product', 'product_name', 'barcode',
+            'product_barcode', 'unit', 'unit_display', 'quantity', 'price', 'total'
+        )
+        read_only_fields = ('id', 'sale')
+        extra_kwargs = {
+            'product': {'required': False},
+            'price': {'required': False},
+        }
+
+    def validate(self, attrs):
+        product = attrs.get('product')
+        barcode = attrs.pop('product_barcode', None)
+
+        if not product and not barcode:
+            raise serializers.ValidationError({
+                'product': 'РЈРєР°Р¶РёС‚Рµ С‚РѕРІР°СЂ РёР»Рё С€С‚СЂРёС…-РєРѕРґ.'
+            })
+
+        if barcode:
+            barcode_product = Product.objects.filter(barcode=barcode, is_active=True).first()
+            if not barcode_product:
+                raise serializers.ValidationError({
+                    'product_barcode': 'РўРѕРІР°СЂ СЃ С‚Р°РєРёРј С€С‚СЂРёС…-РєРѕРґРѕРј РЅРµ РЅР°Р№РґРµРЅ.'
+                })
+
+            if product and product != barcode_product:
+                raise serializers.ValidationError({
+                    'product_barcode': 'РЁС‚СЂРёС…-РєРѕРґ РЅРµ СЃРѕРѕС‚РІРµС‚СЃС‚РІСѓРµС‚ РІС‹Р±СЂР°РЅРЅРѕРјСѓ С‚РѕРІР°СЂСѓ.'
+                })
+
+            product = barcode_product
+
+        if product and not product.is_active:
+            raise serializers.ValidationError({
+                'product': 'РќРµР»СЊР·СЏ РїСЂРѕРґР°РІР°С‚СЊ РЅРµР°РєС‚РёРІРЅС‹Р№ С‚РѕРІР°СЂ.'
+            })
+
+        attrs['product'] = product
+
+        if attrs.get('quantity') is not None and attrs['quantity'] <= 0:
+            raise serializers.ValidationError({
+                'quantity': 'РљРѕР»РёС‡РµСЃС‚РІРѕ РґРѕР»Р¶РЅРѕ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ РЅСѓР»СЏ.'
+            })
+
+        return attrs
+
+
+class SaleSerializer(serializers.ModelSerializer):
+    """Serializer for sale model."""
+    items = SaleItemSerializer(many=True, read_only=False, required=False)
+    customer_name = serializers.SerializerMethodField()
+    warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    price_type_display = serializers.CharField(source='get_price_type_display', read_only=True)
+    delivery_responsible_type_display = serializers.CharField(source='get_delivery_responsible_type_display', read_only=True)
+    assigned_agent_name = serializers.CharField(source='assigned_agent.get_full_name', read_only=True)
+    assigned_driver_name = serializers.CharField(source='assigned_driver.get_full_name', read_only=True)
+    delivery_status_display = serializers.CharField(source='get_delivery_status_display', read_only=True)
+    delivery_confirmed_by_name = serializers.CharField(source='delivery_confirmed_by.get_full_name', read_only=True)
+    unloaded_by_name = serializers.CharField(source='unloaded_by.get_full_name', read_only=True)
+    payment_marked_by_name = serializers.CharField(source='payment_marked_by.get_full_name', read_only=True)
+    payment_reviewed_by_name = serializers.CharField(source='payment_reviewed_by.get_full_name', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    balance = serializers.ReadOnlyField()
+    expenses_total = serializers.ReadOnlyField()
+    net_amount = serializers.ReadOnlyField()
+
+    class Meta:
+        model = Sale
+        fields = (
+            'id', 'number', 'date', 'company', 'customer', 'customer_name',
+            'warehouse', 'warehouse_name', 'status', 'status_display',
+            'payment_type', 'on_credit', 'price_type', 'price_type_display',
+            'delivery_responsible_type', 'delivery_responsible_type_display',
+            'assigned_agent', 'assigned_agent_name', 'assigned_driver',
+            'assigned_driver_name',
+            'delivery_status', 'delivery_status_display', 'delivered_at',
+            'delivery_checked_at', 'delivery_confirmed_by',
+            'delivery_confirmed_by_name', 'delivery_note',
+            'unloaded_at', 'unloaded_by', 'unloaded_by_name',
+            'payment_marked_at', 'payment_marked_by', 'payment_marked_by_name',
+            'payment_reviewed_at', 'payment_reviewed_by', 'payment_reviewed_by_name',
+            'payment_rejection_note',
+            'total_amount', 'paid_amount', 'balance', 'expenses_total',
+            'net_amount', 'note',
+            'created_at', 'updated_at', 'created_by', 'created_by_name', 'items'
+        )
+        read_only_fields = (
+            'id', 'number', 'delivery_status', 'delivered_at',
+            'delivery_checked_at', 'delivery_confirmed_by',
+            'delivery_note', 'unloaded_at', 'unloaded_by',
+            'payment_marked_at', 'payment_marked_by',
+            'payment_reviewed_at', 'payment_reviewed_by',
+            'payment_rejection_note', 'total_amount', 'paid_amount',
+            'created_at', 'updated_at', 'created_by', 'company'
+        )
+        extra_kwargs = {
+            'customer': {'required': False, 'allow_null': True},
+        }
+
+    def get_customer_name(self, obj):
+        return obj.customer.name if obj.customer else ''
+
+    def validate_assigned_agent(self, value):
+        if value and value.role != 'agent':
+            raise serializers.ValidationError('У выбранного пользователя должна быть роль agent.')
+        return value
+
+    def validate_assigned_driver(self, value):
+        if value and value.role != 'driver':
+            raise serializers.ValidationError('У выбранного пользователя должна быть роль driver.')
+        return value
+
+    def validate(self, attrs):
+        delivery_type = attrs.get('delivery_responsible_type', getattr(self.instance, 'delivery_responsible_type', 'agent'))
+        assigned_agent = attrs.get('assigned_agent', getattr(self.instance, 'assigned_agent', None))
+        assigned_driver = attrs.get('assigned_driver', getattr(self.instance, 'assigned_driver', None))
+        customer = attrs.get('customer', getattr(self.instance, 'customer', None))
+        warehouse = attrs.get('warehouse', getattr(self.instance, 'warehouse', None))
+        items_data = attrs.get('items')
+
+        if delivery_type == 'agent':
+            if not assigned_agent and customer and customer.agent:
+                attrs['assigned_agent'] = customer.agent
+            if not attrs.get('assigned_agent', assigned_agent):
+                raise serializers.ValidationError({'assigned_agent': 'Выберите агента для доставки.'})
+
+        if delivery_type == 'driver' and not assigned_driver:
+            raise serializers.ValidationError({'assigned_driver': 'Выберите водителя для доставки.'})
+
+        if items_data is not None:
+            validate_sale_stock_availability(warehouse, items_data)
+
+        return attrs
+
+    def create(self, validated_data):
+        items_data = validated_data.pop('items', [])
+        user = self.context['request'].user
+        validated_data['created_by'] = user
+        validated_data.setdefault('company', get_default_company())
+        customer = validated_data.get('customer')
+        if customer and not validated_data.get('price_type'):
+            validated_data['price_type'] = customer.price_type
+
+        sale = Sale.objects.create(**validated_data)
+
+        for item_data in items_data:
+            if item_data.get('price') is None:
+                item_data['price'] = item_data['product'].get_price_for_type(sale.price_type)
+            SaleItem.objects.create(sale=sale, **item_data)
+
+        sale.calculate_total()
+        return sale
+
+    def update(self, instance, validated_data):
+        items_data = validated_data.pop('items', None)
+
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+
+        if items_data is not None:
+            instance.items.all().delete()
+            for item_data in items_data:
+                if item_data.get('price') is None:
+                    item_data['price'] = item_data['product'].get_price_for_type(instance.price_type)
+                SaleItem.objects.create(sale=instance, **item_data)
+            instance.calculate_total()
+
+        return instance
+
+
+class SaleListSerializer(serializers.ModelSerializer):
+    """Simplified serializer for sale list."""
+    customer_name = serializers.SerializerMethodField()
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    price_type_display = serializers.CharField(source='get_price_type_display', read_only=True)
+    delivery_responsible_type_display = serializers.CharField(source='get_delivery_responsible_type_display', read_only=True)
+    assigned_agent_name = serializers.CharField(source='assigned_agent.get_full_name', read_only=True)
+    assigned_driver_name = serializers.CharField(source='assigned_driver.get_full_name', read_only=True)
+    delivery_status_display = serializers.CharField(source='get_delivery_status_display', read_only=True)
+    unloaded_by_name = serializers.CharField(source='unloaded_by.get_full_name', read_only=True)
+    payment_marked_by_name = serializers.CharField(source='payment_marked_by.get_full_name', read_only=True)
+    payment_reviewed_by_name = serializers.CharField(source='payment_reviewed_by.get_full_name', read_only=True)
+    balance = serializers.ReadOnlyField()
+    expenses_total = serializers.ReadOnlyField()
+    net_amount = serializers.ReadOnlyField()
+
+    class Meta:
+        model = Sale
+        fields = (
+            'id', 'number', 'date', 'customer_name', 'status', 'status_display',
+            'payment_type', 'on_credit', 'price_type', 'price_type_display',
+            'delivery_responsible_type', 'delivery_responsible_type_display',
+            'assigned_agent_name', 'assigned_driver_name', 'delivery_status',
+            'delivery_status_display', 'total_amount', 'paid_amount', 'balance',
+            'expenses_total', 'net_amount', 'unloaded_at', 'unloaded_by_name',
+            'payment_marked_at', 'payment_marked_by_name',
+            'payment_reviewed_at', 'payment_reviewed_by_name'
+        )
+
+    def get_customer_name(self, obj):
+        return obj.customer.name if obj.customer else ''
+
+
+class SaleDeliveryStatusSerializer(serializers.Serializer):
+    """Serializer for agent delivery status updates."""
+    delivery_status = serializers.ChoiceField(choices=('delivered', 'not_delivered'))
+    note = serializers.CharField(required=False, allow_blank=True)
+
+
+class SalePaymentReviewSerializer(serializers.Serializer):
+    """Serializer for admin payment review."""
+    note = serializers.CharField(required=False, allow_blank=True)
+
+
+class SaleExpenseSerializer(serializers.ModelSerializer):
+    """Serializer for sale expenses."""
+    sale_number = serializers.CharField(source='sale.number', read_only=True)
+    cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
+    category_display = serializers.CharField(source='get_category_display', read_only=True)
+    method_display = serializers.CharField(source='get_method_display', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+
+    class Meta:
+        model = SaleExpense
+        fields = (
+            'id', 'sale', 'sale_number', 'company', 'cashbox', 'cashbox_name',
+            'date', 'category', 'category_display', 'method', 'method_display',
+            'amount', 'note', 'created_at', 'updated_at', 'created_by',
+            'created_by_name'
+        )
+        read_only_fields = ('id', 'company', 'created_at', 'updated_at', 'created_by')
+
+    def create(self, validated_data):
+        validated_data['created_by'] = self.context['request'].user
+        validated_data['company'] = validated_data['sale'].company
+        return super().create(validated_data)
+
+
+class SaleReturnItemSerializer(serializers.ModelSerializer):
+    """Serializer for customer return item."""
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    total = serializers.ReadOnlyField()
+
+    class Meta:
+        model = SaleReturnItem
+        fields = ('id', 'sale_return', 'product', 'product_name', 'quantity', 'price', 'reason', 'total')
+        read_only_fields = ('id', 'sale_return')
+        extra_kwargs = {
+            'price': {'required': False},
+        }
+
+    def validate_quantity(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Количество должно быть больше нуля.')
+        return value
+
+
+class SaleReturnSerializer(serializers.ModelSerializer):
+    """Serializer for customer return document."""
+    items = SaleReturnItemSerializer(many=True, required=False)
+    sale_number = serializers.CharField(source='sale.number', read_only=True)
+    customer_name = serializers.SerializerMethodField()
+    warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
+    supplier_name = serializers.CharField(source='supplier.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    resolution_display = serializers.CharField(source='get_resolution_display', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    confirmed_by_name = serializers.CharField(source='confirmed_by.get_full_name', read_only=True)
+
+    class Meta:
+        model = SaleReturn
+        fields = (
+            'id', 'number', 'date', 'sale', 'sale_number', 'company',
+            'customer', 'customer_name', 'warehouse', 'warehouse_name',
+            'supplier', 'supplier_name', 'status', 'status_display',
+            'resolution', 'resolution_display', 'total_amount', 'note',
+            'confirmed_at', 'created_at', 'updated_at', 'created_by',
+            'created_by_name', 'confirmed_by', 'confirmed_by_name', 'items'
+        )
+        read_only_fields = (
+            'id', 'number', 'company', 'customer', 'warehouse', 'status',
+            'total_amount', 'confirmed_at', 'created_at', 'updated_at',
+            'created_by', 'confirmed_by'
+        )
+
+    def get_customer_name(self, obj):
+        return obj.customer.name if obj.customer else ''
+
+    def validate(self, attrs):
+        sale = attrs.get('sale', getattr(self.instance, 'sale', None))
+        resolution = attrs.get('resolution', getattr(self.instance, 'resolution', None))
+        supplier = attrs.get('supplier', getattr(self.instance, 'supplier', None))
+        items_data = attrs.get('items')
+
+        if sale and sale.status not in ('confirmed', 'shipped', 'completed'):
+            raise serializers.ValidationError({'sale': 'Возврат можно создать только по подтвержденной продаже.'})
+
+        if self.instance and sale != self.instance.sale:
+            raise serializers.ValidationError({'sale': 'Нельзя менять продажу у созданного возврата.'})
+
+        request = self.context.get('request')
+        if request and request.user.role == 'agent' and sale and sale.assigned_agent_id != request.user.id:
+            raise serializers.ValidationError({'sale': 'Эта продажа не назначена текущему агенту.'})
+
+        if resolution == 'return_to_supplier' and not supplier:
+            raise serializers.ValidationError({'supplier': 'Выберите поставщика для возврата поставщику.'})
+
+        if self.instance is None and not items_data:
+            raise serializers.ValidationError({'items': 'Добавьте хотя бы один товар в возврат.'})
+
+        if items_data is not None and sale:
+            self._validate_return_quantities(sale, items_data)
+
+        return attrs
+
+    def _validate_return_quantities(self, sale, items_data):
+        requested_by_product = {}
+        for item_data in items_data:
+            product = item_data['product']
+            requested_by_product[product.id] = requested_by_product.get(product.id, 0) + item_data['quantity']
+
+        sale_quantities = {
+            row['product']: row['quantity']
+            for row in sale.items.values('product').annotate(quantity=Sum('quantity'))
+        }
+
+        confirmed_returns = SaleReturnItem.objects.filter(
+            sale_return__sale=sale,
+            sale_return__status='confirmed'
+        )
+        if self.instance:
+            confirmed_returns = confirmed_returns.exclude(sale_return=self.instance)
+
+        returned_by_product = {}
+        for row in confirmed_returns.values('product').annotate(quantity=Sum('quantity')):
+            returned_by_product[row['product']] = row['quantity']
+
+        for product_id, requested_quantity in requested_by_product.items():
+            sold_quantity = sale_quantities.get(product_id)
+            if sold_quantity is None:
+                raise serializers.ValidationError({'items': 'В возврате есть товар, которого нет в продаже.'})
+
+            available_quantity = sold_quantity - returned_by_product.get(product_id, 0)
+            if requested_quantity > available_quantity:
+                raise serializers.ValidationError({
+                    'items': f'Количество возврата больше доступного. Доступно: {available_quantity}.'
+                })
+
+    def create(self, validated_data):
+        items_data = validated_data.pop('items', [])
+        sale = validated_data['sale']
+        user = self.context['request'].user
+        validated_data['created_by'] = user
+        validated_data['company'] = sale.company
+        validated_data['customer'] = sale.customer
+        validated_data['warehouse'] = sale.warehouse
+
+        sale_return = SaleReturn.objects.create(**validated_data)
+
+        sale_items_by_product = {
+            item.product_id: item
+            for item in sale.items.all()
+        }
+        for item_data in items_data:
+            if item_data.get('price') is None:
+                item_data['price'] = sale_items_by_product[item_data['product'].id].price
+            SaleReturnItem.objects.create(sale_return=sale_return, **item_data)
+
+        sale_return.calculate_total()
+        return sale_return
+
+    def update(self, instance, validated_data):
+        if instance.status != 'draft':
+            raise serializers.ValidationError('Изменять можно только черновик возврата.')
+
+        items_data = validated_data.pop('items', None)
+
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+
+        if items_data is not None:
+            instance.items.all().delete()
+            sale_items_by_product = {
+                item.product_id: item
+                for item in instance.sale.items.all()
+            }
+            for item_data in items_data:
+                if item_data.get('price') is None:
+                    item_data['price'] = sale_items_by_product[item_data['product'].id].price
+                SaleReturnItem.objects.create(sale_return=instance, **item_data)
+            instance.calculate_total()
+
+        return instance
+
+
+class SaleReturnListSerializer(serializers.ModelSerializer):
+    """Simplified serializer for customer return list."""
+    sale_number = serializers.CharField(source='sale.number', read_only=True)
+    customer_name = serializers.SerializerMethodField()
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    resolution_display = serializers.CharField(source='get_resolution_display', read_only=True)
+
+    class Meta:
+        model = SaleReturn
+        fields = (
+            'id', 'number', 'date', 'sale_number', 'customer_name',
+            'status', 'status_display', 'resolution', 'resolution_display',
+            'total_amount'
+        )
+
+    def get_customer_name(self, obj):
+        return obj.customer.name if obj.customer else ''
+
+
+class InvoiceCompanySerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    legal_name = serializers.CharField(read_only=True)
+    inn = serializers.CharField(read_only=True)
+    address = serializers.CharField(read_only=True)
+    phone = serializers.CharField(read_only=True)
+    email = serializers.EmailField(read_only=True)
+    website = serializers.URLField(read_only=True)
+
+
+class InvoiceCounterpartySerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    legal_name = serializers.CharField(read_only=True)
+    inn = serializers.CharField(read_only=True)
+    contact_person = serializers.CharField(read_only=True)
+    phone = serializers.CharField(read_only=True)
+    email = serializers.EmailField(read_only=True)
+    address = serializers.CharField(read_only=True)
+
+
+class InvoiceWarehouseSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    address = serializers.CharField(read_only=True)
+
+
+class SaleInvoiceItemSerializer(serializers.ModelSerializer):
+    product_id = serializers.IntegerField(source='product.id', read_only=True)
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    sku = serializers.CharField(source='product.sku', read_only=True)
+    barcode = serializers.CharField(source='product.barcode', read_only=True)
+    unit = serializers.CharField(source='product.unit', read_only=True)
+    unit_display = serializers.CharField(source='product.get_unit_display', read_only=True)
+    total = serializers.ReadOnlyField()
+
+    class Meta:
+        model = SaleItem
+        fields = (
+            'id', 'product_id', 'product_name', 'sku', 'barcode',
+            'unit', 'unit_display', 'quantity', 'price', 'total'
+        )
+
+
+class SaleInvoiceSerializer(serializers.ModelSerializer):
+    document_type = serializers.SerializerMethodField()
+    title = serializers.SerializerMethodField()
+    counterparty_label = serializers.SerializerMethodField()
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    company = InvoiceCompanySerializer(read_only=True)
+    counterparty = InvoiceCounterpartySerializer(source='customer', read_only=True)
+    warehouse = InvoiceWarehouseSerializer(read_only=True)
+    items = SaleInvoiceItemSerializer(many=True, read_only=True)
+    balance = serializers.ReadOnlyField()
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    generated_at = serializers.SerializerMethodField()
+    signatures = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Sale
+        fields = (
+            'document_type', 'title', 'id', 'number', 'date',
+            'status', 'status_display', 'payment_type', 'on_credit', 'company', 'counterparty_label',
+            'counterparty', 'warehouse', 'items', 'total_amount',
+            'paid_amount', 'balance', 'note', 'created_by_name',
+            'created_at', 'generated_at', 'signatures'
+        )
+
+    def get_document_type(self, obj):
+        return 'sale_delivery'
+
+    def get_title(self, obj):
+        return 'РќР°РєР»Р°РґРЅР°СЏ РЅР° РґРѕСЃС‚Р°РІРєСѓ'
+
+    def get_counterparty_label(self, obj):
+        return 'РљР»РёРµРЅС‚'
+
+    def get_generated_at(self, obj):
+        return timezone.localtime(timezone.now())
+
+    def get_signatures(self, obj):
+        return {
+            'released_by': '',
+            'received_by': '',
+            'driver': '',
+        }

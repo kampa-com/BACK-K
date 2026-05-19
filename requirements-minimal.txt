@@ -1,0 +1,25 @@
+# Минимальный набор зависимостей для запуска проекта
+
+# Core
+Django>=5.0
+djangorestframework>=3.14
+python-decouple>=3.8
+
+# Authentication
+djangorestframework-simplejwt>=5.3
+djoser>=2.2
+
+# CORS
+django-cors-headers>=4.3
+
+# Filtering and Search
+django-filter>=23.0
+
+# Documentation
+drf-yasg>=1.21
+
+# Image handling
+Pillow>=10.0
+
+# Database (опционально, для PostgreSQL)
+# psycopg2-binary>=2.9

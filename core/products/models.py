@@ -1,0 +1,123 @@
+from django.db import models
+from django.conf import settings
+
+
+class Category(models.Model):
+    """Product category"""
+    name = models.CharField('Название', max_length=255)
+    description = models.TextField('Описание', blank=True)
+    parent = models.ForeignKey(
+        'self',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='children',
+        verbose_name='Родительская категория'
+    )
+    company = models.ForeignKey(
+        'companies.Company',
+        on_delete=models.CASCADE,
+        related_name='categories',
+        verbose_name='Компания'
+    )
+    is_active = models.BooleanField('Активна', default=True)
+    created_at = models.DateTimeField('Дата создания', auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Категория'
+        verbose_name_plural = 'Категории'
+        ordering = ['name']
+        unique_together = ['name', 'company']
+
+    def __str__(self):
+        return self.name
+
+
+class Product(models.Model):
+    """Product model"""
+    UNIT_CHOICES = [
+        ('pcs', 'Шт'),
+        ('kg', 'Кг'),
+        ('l', 'Литр'),
+        ('m', 'Метр'),
+        ('m2', 'М²'),
+        ('m3', 'М³'),
+    ]
+
+    name = models.CharField('Название', max_length=255)
+    sku = models.CharField('Артикул', max_length=100, blank=True)
+    barcode = models.CharField('Штрих-код', max_length=100, blank=True)
+
+    category = models.ForeignKey(
+        Category,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='products',
+        verbose_name='Категория'
+    )
+    company = models.ForeignKey(
+        'companies.Company',
+        on_delete=models.CASCADE,
+        related_name='products',
+        verbose_name='Компания'
+    )
+    warehouse = models.ForeignKey(
+        'warehouses.Warehouse',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='products',
+        verbose_name='Склад'
+    )
+
+    description = models.TextField('Описание', blank=True)
+    unit = models.CharField('Единица измерения', max_length=10, choices=UNIT_CHOICES, default='pcs')
+
+    # Pricing
+    purchase_price = models.DecimalField('Цена закупки', max_digits=12, decimal_places=2, default=0)
+    selling_price = models.DecimalField('Цена продажи', max_digits=12, decimal_places=2, default=0)
+    vip_price = models.DecimalField('VIP цена', max_digits=12, decimal_places=2, default=0)
+    regional_price = models.DecimalField('Региональная цена', max_digits=12, decimal_places=2, default=0)
+
+    # Stock tracking
+    min_stock = models.DecimalField('Минимальный остаток', max_digits=12, decimal_places=2, default=0)
+
+    # Image
+    image = models.ImageField('Изображение', upload_to='products/', blank=True, null=True)
+
+    # Metadata
+    is_active = models.BooleanField('Активен', default=True)
+    created_at = models.DateTimeField('Дата создания', auto_now_add=True)
+    updated_at = models.DateTimeField('Дата обновления', auto_now=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='created_products',
+        verbose_name='Создатель'
+    )
+
+    class Meta:
+        verbose_name = 'Товар'
+        verbose_name_plural = 'Товары'
+        ordering = ['name']
+        unique_together = ['name', 'company']
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def margin(self):
+        """Calculate margin"""
+        if self.purchase_price > 0:
+            return ((self.selling_price - self.purchase_price) / self.purchase_price) * 100
+        return 0
+
+    def get_price_for_type(self, price_type):
+        """Return product selling price for selected customer/sale price type."""
+        if price_type == 'vip':
+            return self.vip_price
+        if price_type == 'regional':
+            return self.regional_price
+        return self.selling_price

@@ -1,0 +1,511 @@
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
+from django.conf import settings
+from django.db.models import Sum, F
+from django.utils import timezone
+
+
+class Sale(models.Model):
+    """Sale document"""
+    STATUS_CHOICES = [
+        ('draft', 'Р§РµСЂРЅРѕРІРёРє'),
+        ('confirmed', 'РџРѕРґС‚РІРµСЂР¶РґРµРЅ'),
+        ('shipped', 'РћС‚РіСЂСѓР¶РµРЅ'),
+        ('delivered', 'Доставлен'),
+        ('payment_pending', 'Ожидает подтверждения оплаты'),
+        ('payment_rejected', 'Оплата отклонена'),
+        ('completed', 'Р—Р°РІРµСЂС€РµРЅ'),
+        ('cancelled', 'РћС‚РјРµРЅРµРЅ'),
+    ]
+    PAYMENT_TYPE_CHOICES = [
+        ('cash', 'РќР°Р»РёС‡РЅС‹Рµ'),
+        ('credit', 'РљСЂРµРґРёС‚'),
+    ]
+
+    PRICE_TYPE_CHOICES = [
+        ('vip', 'VIP цена'),
+        ('regional', 'Региональная цена'),
+        ('standard', 'Стандартная цена'),
+    ]
+
+    DELIVERY_STATUS_CHOICES = [
+        ('pending', 'Ожидает'),
+        ('delivered', 'Доставлен'),
+        ('not_delivered', 'Не доставлен'),
+    ]
+    DELIVERY_RESPONSIBLE_TYPE_CHOICES = [
+        ('agent', 'Агент'),
+        ('driver', 'Водитель'),
+        ('pickup', 'Самовывоз клиентом'),
+    ]
+
+    number = models.CharField('РќРѕРјРµСЂ', max_length=50, unique=True)
+    date = models.DateField('Р”Р°С‚Р°')
+
+    company = models.ForeignKey(
+        'companies.Company',
+        on_delete=models.CASCADE,
+        related_name='sales',
+        verbose_name='РљРѕРјРїР°РЅРёСЏ'
+    )
+    customer = models.ForeignKey(
+        'counterparties.Customer',
+        on_delete=models.PROTECT,
+        related_name='sales',
+        verbose_name='РљР»РёРµРЅС‚',
+        null=True,
+        blank=True
+    )
+    warehouse = models.ForeignKey(
+        'warehouses.Warehouse',
+        on_delete=models.PROTECT,
+        related_name='sales',
+        verbose_name='РЎРєР»Р°Рґ'
+    )
+
+    status = models.CharField('РЎС‚Р°С‚СѓСЃ', max_length=20, choices=STATUS_CHOICES, default='draft')
+    on_credit = models.BooleanField('Р’ РґРѕР»Рі', default=False)
+    payment_type = models.CharField('РўРёРї РѕРїР»Р°С‚С‹', max_length=10, choices=PAYMENT_TYPE_CHOICES, default='cash')
+    price_type = models.CharField('Тип цены', max_length=20, choices=PRICE_TYPE_CHOICES, default='standard')
+    delivery_responsible_type = models.CharField('Ответственный за доставку', max_length=20, choices=DELIVERY_RESPONSIBLE_TYPE_CHOICES, default='agent')
+    assigned_agent = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='assigned_sales',
+        verbose_name='Агент'
+    )
+    assigned_driver = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='assigned_sale_deliveries',
+        verbose_name='Водитель'
+    )
+    delivery_status = models.CharField('Статус доставки', max_length=20, choices=DELIVERY_STATUS_CHOICES, default='pending')
+    delivered_at = models.DateTimeField('Дата доставки', null=True, blank=True)
+    delivery_checked_at = models.DateTimeField('Дата проверки доставки', null=True, blank=True)
+    delivery_confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='delivery_confirmed_sales',
+        verbose_name='Проверил доставку'
+    )
+    delivery_note = models.TextField('Комментарий агента', blank=True)
+    unloaded_at = models.DateTimeField('Дата выгрузки', null=True, blank=True)
+    unloaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='unloaded_sales',
+        verbose_name='Выгрузил'
+    )
+    payment_marked_at = models.DateTimeField('Дата отметки оплаты', null=True, blank=True)
+    payment_marked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='payment_marked_sales',
+        verbose_name='Отметил оплату'
+    )
+    payment_reviewed_at = models.DateTimeField('Дата проверки оплаты', null=True, blank=True)
+    payment_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='payment_reviewed_sales',
+        verbose_name='Проверил оплату'
+    )
+    payment_rejection_note = models.TextField('Причина отказа оплаты', blank=True)
+
+    total_amount = models.DecimalField('РЎСѓРјРјР°', max_digits=12, decimal_places=2, default=0)
+    paid_amount = models.DecimalField('РћРїР»Р°С‡РµРЅРѕ', max_digits=12, decimal_places=2, default=0)
+
+    note = models.TextField('РџСЂРёРјРµС‡Р°РЅРёРµ', blank=True)
+
+    created_at = models.DateTimeField('Р”Р°С‚Р° СЃРѕР·РґР°РЅРёСЏ', auto_now_add=True)
+    updated_at = models.DateTimeField('Р”Р°С‚Р° РѕР±РЅРѕРІР»РµРЅРёСЏ', auto_now=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='created_sales',
+        verbose_name='РЎРѕР·РґР°С‚РµР»СЊ'
+    )
+
+    class Meta:
+        verbose_name = 'РџСЂРѕРґР°Р¶Р°'
+        verbose_name_plural = 'РџСЂРѕРґР°Р¶Рё'
+        ordering = ['-date', '-created_at']
+
+    def __str__(self):
+        return f'РџСЂРѕРґР°Р¶Р° в„–{self.number} РѕС‚ {self.date}'
+
+    def save(self, *args, **kwargs):
+        if not self.number:
+            last_sale = Sale.objects.filter(company=self.company).order_by('-id').first()
+            if last_sale and last_sale.number.startswith('S-'):
+                last_number = int(last_sale.number.split('-')[1])
+                self.number = f'S-{last_number + 1:06d}'
+            else:
+                self.number = 'S-000001'
+        if self.delivery_responsible_type == 'agent' and not self.assigned_agent_id and self.customer_id and self.customer.agent_id:
+            self.assigned_agent = self.customer.agent
+        if self.customer_id and not self.price_type:
+            self.price_type = self.customer.price_type
+        super().save(*args, **kwargs)
+
+    def calculate_total(self):
+        total = self.items.aggregate(
+            total=Sum(F('quantity') * F('price'))
+        )['total'] or 0
+        self.total_amount = total
+        self.save(update_fields=['total_amount'])
+        return total
+
+    def recalculate_paid_amount(self):
+        total_paid = self.payments.aggregate(total=Sum('amount'))['total'] or 0
+        self.paid_amount = total_paid
+        self.save(update_fields=['paid_amount'])
+        return total_paid
+
+    @property
+    def balance(self):
+        return self.total_amount - self.paid_amount
+
+    @property
+    def expenses_total(self):
+        return self.expenses.aggregate(total=Sum('amount'))['total'] or 0
+
+    @property
+    def net_amount(self):
+        return self.total_amount - self.expenses_total
+
+
+class SaleItem(models.Model):
+    """Sale item"""
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.CASCADE,
+        related_name='items',
+        verbose_name='РџСЂРѕРґР°Р¶Р°'
+    )
+    product = models.ForeignKey(
+        'products.Product',
+        on_delete=models.PROTECT,
+        related_name='sale_items',
+        verbose_name='РўРѕРІР°СЂ'
+    )
+
+    quantity = models.DecimalField('РљРѕР»РёС‡РµСЃС‚РІРѕ', max_digits=12, decimal_places=2)
+    price = models.DecimalField('Р¦РµРЅР°', max_digits=12, decimal_places=2)
+
+    @property
+    def total(self):
+        return self.quantity * self.price
+
+    class Meta:
+        verbose_name = 'РџРѕР·РёС†РёСЏ РїСЂРѕРґР°Р¶Рё'
+        verbose_name_plural = 'РџРѕР·РёС†РёРё РїСЂРѕРґР°Р¶Рё'
+
+    def __str__(self):
+        return f'{self.product.name} x {self.quantity}'
+
+
+class SaleExpense(models.Model):
+    """Additional expense linked to a sale."""
+    CATEGORY_CHOICES = [
+        ('delivery', 'Доставка'),
+        ('packaging', 'Упаковка'),
+        ('commission', 'Комиссия'),
+        ('salary', 'Зарплата'),
+        ('other', 'Другое'),
+    ]
+    METHOD_CHOICES = [
+        ('cash', 'Наличные'),
+        ('bank_transfer', 'Банковский перевод'),
+        ('card', 'Карта'),
+        ('other', 'Другое'),
+    ]
+
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.CASCADE,
+        related_name='expenses',
+        verbose_name='Продажа'
+    )
+    cashbox = models.ForeignKey(
+        'finance.Cashbox',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='sale_expenses',
+        verbose_name='Касса'
+    )
+    company = models.ForeignKey(
+        'companies.Company',
+        on_delete=models.CASCADE,
+        related_name='sale_expenses',
+        verbose_name='Компания'
+    )
+    date = models.DateField('Дата')
+    category = models.CharField('Категория', max_length=20, choices=CATEGORY_CHOICES, default='other')
+    method = models.CharField('Способ оплаты', max_length=20, choices=METHOD_CHOICES, default='cash')
+    amount = models.DecimalField('Сумма', max_digits=12, decimal_places=2)
+    note = models.TextField('Примечание', blank=True)
+    created_at = models.DateTimeField('Дата создания', auto_now_add=True)
+    updated_at = models.DateTimeField('Дата обновления', auto_now=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='created_sale_expenses',
+        verbose_name='Создатель'
+    )
+
+    class Meta:
+        verbose_name = 'Расход по продаже'
+        verbose_name_plural = 'Расходы по продажам'
+        ordering = ['-date', '-created_at']
+
+    def __str__(self):
+        return f'{self.sale.number} - {self.amount}'
+
+    def clean(self):
+        if self.amount <= 0:
+            raise ValidationError({'amount': 'Сумма расхода должна быть больше нуля.'})
+        if not self.cashbox:
+            raise ValidationError({'cashbox': 'Для расхода нужно выбрать кассу.'})
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        if not self.company_id and self.sale_id:
+            self.company = self.sale.company
+
+        old_cashbox = None
+        if self.pk:
+            previous = SaleExpense.objects.select_related('cashbox').get(pk=self.pk)
+            old_cashbox = previous.cashbox
+
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+
+            from finance.models import FinanceTransaction
+
+            FinanceTransaction.sync_from_sale_expense(self)
+            self.cashbox.recalculate_balance()
+            if old_cashbox and old_cashbox != self.cashbox:
+                old_cashbox.recalculate_balance()
+
+    def delete(self, *args, **kwargs):
+        cashbox = self.cashbox
+        with transaction.atomic():
+            from finance.models import FinanceTransaction
+
+            FinanceTransaction.objects.filter(source_type='sale_expense', source_id=self.id).delete()
+            super().delete(*args, **kwargs)
+            cashbox.recalculate_balance()
+
+
+class SaleReturn(models.Model):
+    """Customer return document."""
+    STATUS_CHOICES = [
+        ('draft', 'Черновик'),
+        ('confirmed', 'Подтвержден'),
+        ('cancelled', 'Отменен'),
+    ]
+    RESOLUTION_CHOICES = [
+        ('return_to_customer', 'Вернуть клиенту'),
+        ('restock', 'Добавить на склад'),
+        ('return_to_supplier', 'Вернуть поставщику'),
+    ]
+
+    number = models.CharField('Номер', max_length=50, unique=True)
+    date = models.DateField('Дата')
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.PROTECT,
+        related_name='returns',
+        verbose_name='Продажа'
+    )
+    company = models.ForeignKey(
+        'companies.Company',
+        on_delete=models.CASCADE,
+        related_name='sale_returns',
+        verbose_name='Компания'
+    )
+    customer = models.ForeignKey(
+        'counterparties.Customer',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='sale_returns',
+        verbose_name='Клиент'
+    )
+    warehouse = models.ForeignKey(
+        'warehouses.Warehouse',
+        on_delete=models.PROTECT,
+        related_name='sale_returns',
+        verbose_name='Склад'
+    )
+    supplier = models.ForeignKey(
+        'counterparties.Supplier',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='customer_returns',
+        verbose_name='Поставщик'
+    )
+    status = models.CharField('Статус', max_length=20, choices=STATUS_CHOICES, default='draft')
+    resolution = models.CharField('Решение по возврату', max_length=30, choices=RESOLUTION_CHOICES)
+    total_amount = models.DecimalField('Сумма', max_digits=12, decimal_places=2, default=0)
+    note = models.TextField('Примечание', blank=True)
+    confirmed_at = models.DateTimeField('Дата подтверждения', null=True, blank=True)
+    created_at = models.DateTimeField('Дата создания', auto_now_add=True)
+    updated_at = models.DateTimeField('Дата обновления', auto_now=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='created_sale_returns',
+        verbose_name='Создатель'
+    )
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='confirmed_sale_returns',
+        verbose_name='Подтвердил'
+    )
+
+    class Meta:
+        verbose_name = 'Возврат от клиента'
+        verbose_name_plural = 'Возвраты от клиентов'
+        ordering = ['-date', '-created_at']
+
+    def __str__(self):
+        return f'Возврат №{self.number} от {self.date}'
+
+    def save(self, *args, **kwargs):
+        if not self.number:
+            last_return = SaleReturn.objects.filter(company=self.company).order_by('-id').first()
+            if last_return and last_return.number.startswith('SR-'):
+                last_number = int(last_return.number.split('-')[1])
+                self.number = f'SR-{last_number + 1:06d}'
+            else:
+                self.number = 'SR-000001'
+        super().save(*args, **kwargs)
+
+    def calculate_total(self):
+        total = self.items.aggregate(
+            total=Sum(F('quantity') * F('price'))
+        )['total'] or 0
+        self.total_amount = total
+        self.save(update_fields=['total_amount'])
+        return total
+
+    def clean(self):
+        if self.resolution == 'return_to_supplier' and not self.supplier:
+            raise ValidationError({'supplier': 'Выберите поставщика для возврата поставщику.'})
+
+    def validate_return_quantities(self):
+        if not self.items.exists():
+            raise ValidationError('Добавьте хотя бы один товар в возврат.')
+
+        sale_quantities = {
+            row['product']: row['quantity']
+            for row in self.sale.items.values('product').annotate(quantity=Sum('quantity'))
+        }
+        returned_quantities = {
+            row['product']: row['quantity']
+            for row in SaleReturnItem.objects.filter(
+                sale_return__sale=self.sale,
+                sale_return__status='confirmed'
+            ).exclude(sale_return=self).values('product').annotate(quantity=Sum('quantity'))
+        }
+        requested_quantities = {
+            row['product']: row['quantity']
+            for row in self.items.values('product').annotate(quantity=Sum('quantity'))
+        }
+
+        for product_id, requested_quantity in requested_quantities.items():
+            sold_quantity = sale_quantities.get(product_id)
+            if sold_quantity is None:
+                raise ValidationError('В возврате есть товар, которого нет в продаже.')
+
+            available_quantity = sold_quantity - returned_quantities.get(product_id, 0)
+            if requested_quantity > available_quantity:
+                raise ValidationError(f'Количество возврата больше доступного. Доступно: {available_quantity}.')
+
+    def confirm(self, user):
+        if self.status != 'draft':
+            raise ValidationError('Подтвердить можно только черновик возврата.')
+
+        self.full_clean()
+        self.validate_return_quantities()
+
+        from warehouses.models import Stock, StockMovement
+
+        with transaction.atomic():
+            if self.resolution == 'restock':
+                for item in self.items.select_related('product'):
+                    stock, _ = Stock.objects.get_or_create(
+                        product=item.product,
+                        warehouse=self.warehouse
+                    )
+                    stock.quantity += item.quantity
+                    stock.save(update_fields=['quantity', 'updated_at'])
+
+                    StockMovement.objects.create(
+                        product=item.product,
+                        warehouse=self.warehouse,
+                        movement_type='in',
+                        quantity=item.quantity,
+                        reference_type='sale_return',
+                        reference_id=self.id,
+                        note=f'Возврат от клиента {self.number}',
+                        created_by=user
+                    )
+
+            self.status = 'confirmed'
+            self.confirmed_by = user
+            self.confirmed_at = timezone.now()
+            self.save(update_fields=['status', 'confirmed_by', 'confirmed_at'])
+
+
+class SaleReturnItem(models.Model):
+    """Customer return line."""
+    sale_return = models.ForeignKey(
+        SaleReturn,
+        on_delete=models.CASCADE,
+        related_name='items',
+        verbose_name='Возврат'
+    )
+    product = models.ForeignKey(
+        'products.Product',
+        on_delete=models.PROTECT,
+        related_name='sale_return_items',
+        verbose_name='Товар'
+    )
+    quantity = models.DecimalField('Количество', max_digits=12, decimal_places=2)
+    price = models.DecimalField('Цена', max_digits=12, decimal_places=2)
+    reason = models.CharField('Причина', max_length=255, blank=True)
+
+    @property
+    def total(self):
+        return self.quantity * self.price
+
+    class Meta:
+        verbose_name = 'Позиция возврата от клиента'
+        verbose_name_plural = 'Позиции возвратов от клиентов'
+
+    def __str__(self):
+        return f'{self.product.name} x {self.quantity}'

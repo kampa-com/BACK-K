@@ -1,0 +1,151 @@
+from rest_framework import permissions
+
+
+class IsSuperAdmin(permissions.BasePermission):
+    """Permission for super admin only"""
+
+    def has_permission(self, request, view):
+        return request.user and request.user.is_authenticated and request.user.is_super_admin
+
+
+class IsCompanyAdmin(permissions.BasePermission):
+    """Permission for company admin"""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            (request.user.is_super_admin or request.user.is_company_admin)
+        )
+
+
+class IsManager(permissions.BasePermission):
+    """Permission for manager and above"""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role in ['super_admin', 'company_admin', 'manager']
+        )
+
+
+class IsWarehouseWorker(permissions.BasePermission):
+    """Permission for warehouse worker and above"""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role in ['super_admin', 'company_admin', 'manager', 'warehouse_worker']
+        )
+
+
+class IsDriver(permissions.BasePermission):
+    """Permission for driver only"""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role == 'driver'
+        )
+
+
+class IsAgent(permissions.BasePermission):
+    """Permission for agent only"""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role == 'agent'
+        )
+
+
+class IsManagerOrAgent(permissions.BasePermission):
+    """Permission for managers and agents."""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role in ['super_admin', 'company_admin', 'manager', 'agent']
+        )
+
+
+class IsManagerAgentOrDriver(permissions.BasePermission):
+    """Permission for managers, agents, and drivers."""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role in ['super_admin', 'company_admin', 'manager', 'agent', 'driver']
+        )
+
+
+class IsLogisticsStaff(permissions.BasePermission):
+    """Permission for logistics workflow participants"""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role in [
+                'super_admin',
+                'company_admin',
+                'manager',
+                'warehouse_worker',
+                'driver',
+                'agent',
+            ]
+        )
+
+
+class IsAccountant(permissions.BasePermission):
+    """Permission for accountant and above"""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role in ['super_admin', 'company_admin', 'accountant']
+        )
+
+
+class IsCompanyMember(permissions.BasePermission):
+    """Permission for company members"""
+
+    def has_permission(self, request, view):
+        return request.user and request.user.is_authenticated
+
+    def has_object_permission(self, request, view, obj):
+        if request.user.is_super_admin:
+            return True
+
+        # Check if user is a member of the company
+        if hasattr(obj, 'company'):
+            return obj.company.users.filter(id=request.user.id).exists()
+
+        return False
+
+
+class IsOwnerOrReadOnly(permissions.BasePermission):
+    """Permission to only allow owners to edit"""
+
+    def has_object_permission(self, request, view, obj):
+        if request.method in permissions.SAFE_METHODS:
+            return True
+
+        # Check if user is owner or super admin
+        if request.user.is_super_admin:
+            return True
+
+        if hasattr(obj, 'created_by'):
+            return obj.created_by == request.user
+
+        if hasattr(obj, 'user'):
+            return obj.user == request.user
+
+        return False

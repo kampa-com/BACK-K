@@ -1,0 +1,51 @@
+# Core
+Django>=5.2,<5.3
+djangorestframework>=3.14
+python-decouple>=3.8
+gunicorn>=21.2
+
+# Authentication
+djangorestframework-simplejwt>=5.3
+djoser>=2.2
+
+# Database
+psycopg2-binary>=2.9
+
+# CORS
+django-cors-headers>=4.3
+
+# Filtering and Search
+django-filter>=23.5
+
+# Documentation
+drf-yasg>=1.21
+
+# Image handling
+Pillow>=10.0
+
+# Date and Time
+python-dateutil>=2.8
+
+# Utilities
+python-dotenv>=1.0
+
+# Testing (optional)
+pytest>=7.4
+pytest-django>=4.7
+factory-boy>=3.3
+
+# Code quality (optional)
+flake8>=7.0
+black>=24.0
+
+# Celery for async tasks (optional)
+celery>=5.3
+redis>=5.0
+django-celery-beat>=2.5
+
+# Excel export (optional)
+openpyxl>=3.1
+xlsxwriter>=3.1
+
+# Monitoring (optional)
+django-debug-toolbar>=4.2

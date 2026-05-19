@@ -1,0 +1,133 @@
+from rest_framework import serializers
+
+from companies.utils import get_default_company
+from finance.models import Cashbox, EmployeeSalary, Payment, FinanceTransaction
+
+
+class CashboxSerializer(serializers.ModelSerializer):
+    """Serializer for cashboxes."""
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+
+    class Meta:
+        model = Cashbox
+        fields = (
+            'id', 'name', 'type', 'company', 'currency', 'balance',
+            'is_active', 'created_at', 'updated_at', 'created_by', 'created_by_name'
+        )
+        read_only_fields = ('id', 'company', 'balance', 'created_at', 'updated_at', 'created_by')
+
+    def create(self, validated_data):
+        validated_data['created_by'] = self.context['request'].user
+        validated_data.setdefault('company', get_default_company())
+        return super().create(validated_data)
+
+
+class CashboxListSerializer(serializers.ModelSerializer):
+    """Simplified serializer for cashboxes."""
+
+    class Meta:
+        model = Cashbox
+        fields = ('id', 'name', 'type', 'currency', 'balance', 'is_active')
+
+
+class PaymentSerializer(serializers.ModelSerializer):
+    """Serializer for payments."""
+    cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
+    sale_number = serializers.CharField(source='sale.number', read_only=True)
+    purchase_number = serializers.CharField(source='purchase.number', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+
+    class Meta:
+        model = Payment
+        fields = (
+            'id', 'date', 'company', 'cashbox', 'cashbox_name', 'direction',
+            'method', 'amount', 'sale', 'sale_number', 'purchase', 'purchase_number',
+            'note', 'created_at', 'updated_at', 'created_by', 'created_by_name'
+        )
+        read_only_fields = ('id', 'company', 'created_at', 'updated_at', 'created_by')
+
+    def validate(self, attrs):
+        sale = attrs.get('sale', getattr(self.instance, 'sale', None))
+        purchase = attrs.get('purchase', getattr(self.instance, 'purchase', None))
+        direction = attrs.get('direction', getattr(self.instance, 'direction', None))
+
+        if bool(sale) == bool(purchase):
+            raise serializers.ValidationError('Платеж должен быть привязан либо к продаже, либо к закупке')
+
+        if sale and direction != 'in':
+            raise serializers.ValidationError({'direction': 'Для продажи допустим только приход'})
+
+        if purchase and direction != 'out':
+            raise serializers.ValidationError({'direction': 'Для закупки допустим только расход'})
+
+        return attrs
+
+    def create(self, validated_data):
+        validated_data['created_by'] = self.context['request'].user
+        validated_data.setdefault('company', get_default_company())
+        return super().create(validated_data)
+
+
+class PaymentListSerializer(serializers.ModelSerializer):
+    """Simplified serializer for payments."""
+    cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
+    sale_number = serializers.CharField(source='sale.number', read_only=True)
+    purchase_number = serializers.CharField(source='purchase.number', read_only=True)
+
+    class Meta:
+        model = Payment
+        fields = (
+            'id', 'date', 'direction', 'method', 'amount',
+            'cashbox_name', 'sale_number', 'purchase_number'
+        )
+
+
+class FinanceTransactionSerializer(serializers.ModelSerializer):
+    """Serializer for financial transactions."""
+    cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
+    payment_id = serializers.IntegerField(source='payment.id', read_only=True)
+
+    class Meta:
+        model = FinanceTransaction
+        fields = (
+            'id', 'date', 'cashbox', 'cashbox_name', 'payment_id',
+            'source_type', 'source_id', 'direction', 'amount', 'note', 'created_at'
+        )
+        read_only_fields = fields
+
+
+class EmployeeSalarySerializer(serializers.ModelSerializer):
+    """Serializer for employee salaries."""
+    employee_name = serializers.CharField(source='employee.get_full_name', read_only=True)
+    cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+
+    class Meta:
+        model = EmployeeSalary
+        fields = (
+            'id', 'date', 'company', 'employee', 'employee_name',
+            'cashbox', 'cashbox_name', 'period_start', 'period_end',
+            'amount', 'status', 'status_display', 'note', 'paid_at',
+            'created_at', 'updated_at', 'created_by', 'created_by_name'
+        )
+        read_only_fields = ('id', 'company', 'paid_at', 'created_at', 'updated_at', 'created_by')
+
+    def create(self, validated_data):
+        validated_data['created_by'] = self.context['request'].user
+        validated_data.setdefault('company', get_default_company())
+        return super().create(validated_data)
+
+
+class EmployeeSalaryListSerializer(serializers.ModelSerializer):
+    """Simplified serializer for employee salaries."""
+    employee_name = serializers.CharField(source='employee.get_full_name', read_only=True)
+    cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+
+    class Meta:
+        model = EmployeeSalary
+        fields = (
+            'id', 'date', 'employee', 'employee_name', 'cashbox_name',
+            'amount', 'status', 'status_display', 'paid_at'
+        )

@@ -1,0 +1,73 @@
+from django.db import models
+from django.conf import settings
+
+
+class Company(models.Model):
+    """Company model"""
+    name = models.CharField('Название', max_length=255)
+    legal_name = models.CharField('Юридическое название', max_length=255, blank=True)
+    inn = models.CharField('ИНН', max_length=50, blank=True)
+    address = models.TextField('Адрес', blank=True)
+    phone = models.CharField('Телефон', max_length=20, blank=True)
+    email = models.EmailField('Email', blank=True)
+    website = models.URLField('Веб-сайт', blank=True)
+    logo = models.ImageField('Логотип', upload_to='companies/logos/', blank=True, null=True)
+
+    # Metadata
+    description = models.TextField('Описание', blank=True)
+    is_active = models.BooleanField('Активна', default=True)
+    created_at = models.DateTimeField('Дата создания', auto_now_add=True)
+    updated_at = models.DateTimeField('Дата обновления', auto_now=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='created_companies',
+        verbose_name='Создатель'
+    )
+
+    class Meta:
+        verbose_name = 'Компания'
+        verbose_name_plural = 'Компании'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return self.name
+
+
+class CompanyMember(models.Model):
+    """Company member (through model for User <-> Company)"""
+
+    ROLE_CHOICES = [
+        ('owner', 'Владелец'),
+        ('admin', 'Администратор'),
+        ('manager', 'Менеджер'),
+        ('accountant', 'Бухгалтер'),
+        ('employee', 'Сотрудник'),
+    ]
+
+    company = models.ForeignKey(
+        Company,
+        on_delete=models.CASCADE,
+        related_name='members',
+        verbose_name='Компания'
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='company_memberships',
+        verbose_name='Пользователь'
+    )
+    role = models.CharField('Роль в компании', max_length=20, choices=ROLE_CHOICES, default='employee')
+
+    is_active = models.BooleanField('Активен', default=True)
+    joined_at = models.DateTimeField('Дата присоединения', auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Участник компании'
+        verbose_name_plural = 'Участники компании'
+        unique_together = ['company', 'user']
+        ordering = ['-joined_at']
+
+    def __str__(self):
+        return f'{self.user.get_full_name()} - {self.company.name} ({self.get_role_display()})'

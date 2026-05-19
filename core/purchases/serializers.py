@@ -1,0 +1,195 @@
+from rest_framework import serializers
+from django.utils import timezone
+
+from companies.utils import get_default_company
+from purchases.models import Purchase, PurchaseItem
+
+
+class PurchaseItemSerializer(serializers.ModelSerializer):
+    """Serializer for purchase item model."""
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    total = serializers.ReadOnlyField()
+
+    class Meta:
+        model = PurchaseItem
+        fields = ('id', 'purchase', 'product', 'product_name', 'quantity', 'price', 'total')
+        read_only_fields = ('id', 'purchase')
+
+
+class PurchaseSerializer(serializers.ModelSerializer):
+    """Serializer for purchase model."""
+    items = PurchaseItemSerializer(many=True, read_only=False, required=False)
+    supplier_name = serializers.CharField(source='supplier.name', read_only=True)
+    warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    assigned_driver_name = serializers.CharField(source='assigned_driver.get_full_name', read_only=True)
+    received_by_name = serializers.CharField(source='received_by.get_full_name', read_only=True)
+    balance = serializers.ReadOnlyField()
+
+    class Meta:
+        model = Purchase
+        fields = (
+            'id', 'number', 'date', 'company', 'supplier', 'supplier_name',
+            'warehouse', 'warehouse_name', 'status', 'status_display',
+            'payment_type', 'on_credit', 'assigned_driver', 'assigned_driver_name', 'assigned_at',
+            'delivery_started_at', 'arrived_at', 'received_at',
+            'received_by', 'received_by_name', 'driver_note', 'warehouse_note',
+            'total_amount', 'paid_amount', 'balance', 'note',
+            'created_at', 'updated_at', 'created_by', 'created_by_name', 'items'
+        )
+        read_only_fields = (
+            'id', 'number', 'total_amount', 'paid_amount',
+            'created_at', 'updated_at', 'created_by', 'company',
+            'assigned_at', 'delivery_started_at', 'arrived_at', 'received_at',
+            'received_by'
+        )
+
+    def create(self, validated_data):
+        items_data = validated_data.pop('items', [])
+        user = self.context['request'].user
+        validated_data['created_by'] = user
+        validated_data.setdefault('company', get_default_company())
+
+        purchase = Purchase.objects.create(**validated_data)
+
+        for item_data in items_data:
+            PurchaseItem.objects.create(purchase=purchase, **item_data)
+
+        purchase.calculate_total()
+        return purchase
+
+    def update(self, instance, validated_data):
+        items_data = validated_data.pop('items', None)
+
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+
+        if items_data is not None:
+            instance.items.all().delete()
+            for item_data in items_data:
+                PurchaseItem.objects.create(purchase=instance, **item_data)
+            instance.calculate_total()
+
+        return instance
+
+
+class PurchaseListSerializer(serializers.ModelSerializer):
+    """Simplified serializer for purchase list."""
+    supplier_name = serializers.CharField(source='supplier.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    assigned_driver_name = serializers.CharField(source='assigned_driver.get_full_name', read_only=True)
+    balance = serializers.ReadOnlyField()
+
+    class Meta:
+        model = Purchase
+        fields = (
+            'id', 'number', 'date', 'supplier_name', 'status', 'status_display',
+            'payment_type', 'on_credit', 'assigned_driver_name', 'total_amount', 'paid_amount', 'balance'
+        )
+
+
+class AssignDriverSerializer(serializers.Serializer):
+    """Assign driver to purchase."""
+    driver_id = serializers.IntegerField()
+    note = serializers.CharField(required=False, allow_blank=True)
+
+
+class DeliveryStatusSerializer(serializers.Serializer):
+    """Driver or warehouse status note serializer."""
+    note = serializers.CharField(required=False, allow_blank=True)
+
+
+class InvoiceCompanySerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    legal_name = serializers.CharField(read_only=True)
+    inn = serializers.CharField(read_only=True)
+    address = serializers.CharField(read_only=True)
+    phone = serializers.CharField(read_only=True)
+    email = serializers.EmailField(read_only=True)
+    website = serializers.URLField(read_only=True)
+
+
+class InvoiceCounterpartySerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    legal_name = serializers.CharField(read_only=True)
+    inn = serializers.CharField(read_only=True)
+    contact_person = serializers.CharField(read_only=True)
+    phone = serializers.CharField(read_only=True)
+    email = serializers.EmailField(read_only=True)
+    address = serializers.CharField(read_only=True)
+
+
+class InvoiceWarehouseSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    address = serializers.CharField(read_only=True)
+
+
+class PurchaseInvoiceItemSerializer(serializers.ModelSerializer):
+    product_id = serializers.IntegerField(source='product.id', read_only=True)
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    sku = serializers.CharField(source='product.sku', read_only=True)
+    barcode = serializers.CharField(source='product.barcode', read_only=True)
+    unit = serializers.CharField(source='product.unit', read_only=True)
+    unit_display = serializers.CharField(source='product.get_unit_display', read_only=True)
+    total = serializers.ReadOnlyField()
+
+    class Meta:
+        model = PurchaseItem
+        fields = (
+            'id', 'product_id', 'product_name', 'sku', 'barcode',
+            'unit', 'unit_display', 'quantity', 'price', 'total'
+        )
+
+
+class PurchaseInvoiceSerializer(serializers.ModelSerializer):
+    document_type = serializers.SerializerMethodField()
+    title = serializers.SerializerMethodField()
+    counterparty_label = serializers.SerializerMethodField()
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    company = InvoiceCompanySerializer(read_only=True)
+    counterparty = InvoiceCounterpartySerializer(source='supplier', read_only=True)
+    warehouse = InvoiceWarehouseSerializer(read_only=True)
+    items = PurchaseInvoiceItemSerializer(many=True, read_only=True)
+    balance = serializers.ReadOnlyField()
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    assigned_driver_name = serializers.CharField(source='assigned_driver.get_full_name', read_only=True)
+    received_by_name = serializers.CharField(source='received_by.get_full_name', read_only=True)
+    generated_at = serializers.SerializerMethodField()
+    signatures = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Purchase
+        fields = (
+            'document_type', 'title', 'id', 'number', 'date',
+            'status', 'status_display', 'payment_type', 'on_credit', 'company', 'counterparty_label',
+            'counterparty', 'warehouse', 'items', 'assigned_driver_name',
+            'assigned_at', 'delivery_started_at', 'arrived_at',
+            'received_at', 'received_by_name', 'driver_note',
+            'warehouse_note', 'total_amount', 'paid_amount', 'balance',
+            'note', 'created_by_name', 'created_at', 'generated_at',
+            'signatures'
+        )
+
+    def get_document_type(self, obj):
+        return 'purchase_supply'
+
+    def get_title(self, obj):
+        return 'Накладная на поставку'
+
+    def get_counterparty_label(self, obj):
+        return 'Поставщик'
+
+    def get_generated_at(self, obj):
+        return timezone.localtime(timezone.now())
+
+    def get_signatures(self, obj):
+        return {
+            'supplier': '',
+            'driver': obj.assigned_driver.get_full_name() if obj.assigned_driver else '',
+            'accepted_by': obj.received_by.get_full_name() if obj.received_by else '',
+        }
