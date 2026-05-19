@@ -27,6 +27,11 @@ DEBUG = config_bool('DEBUG', default=True)
 ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1', cast=Csv())
 CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', default='', cast=Csv())
 
+# In development/debug mode allow any host to avoid DisallowedHost errors from
+# dynamic IPs. In production set ALLOWED_HOSTS via environment variable.
+if DEBUG:
+    ALLOWED_HOSTS = ['*']
+
 
 # Application definition
 

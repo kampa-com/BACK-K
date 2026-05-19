@@ -22,42 +22,52 @@ class UserViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_serializer_class(self):
+        user = getattr(self.request, 'user', None)
+        role = getattr(user, 'role', None) if getattr(user, 'is_authenticated', False) else None
+
         if self.action == 'list':
             return UserListSerializer
         elif self.action == 'create':
             return UserAdminCreateSerializer
         elif self.action in ['update', 'partial_update']:
-            if self.request.user.role in ['super_admin', 'company_admin']:
+            if role in ['super_admin', 'company_admin']:
                 return UserAdminUpdateSerializer
             return UserUpdateSerializer
         return UserSerializer
 
     def create(self, request, *args, **kwargs):
-        if request.user.role not in ['super_admin', 'company_admin']:
+        role = getattr(request.user, 'role', None) if getattr(request.user, 'is_authenticated', False) else None
+        if role not in ['super_admin', 'company_admin']:
             return Response({'detail': 'Создавать пользователей может только администратор.'}, status=status.HTTP_403_FORBIDDEN)
         return super().create(request, *args, **kwargs)
 
     def update(self, request, *args, **kwargs):
         user = self.get_object()
-        if request.user.role not in ['super_admin', 'company_admin'] and user != request.user:
+        role = getattr(request.user, 'role', None) if getattr(request.user, 'is_authenticated', False) else None
+        if role not in ['super_admin', 'company_admin'] and user != request.user:
             return Response({'detail': 'Можно изменять только свой профиль.'}, status=status.HTTP_403_FORBIDDEN)
         return super().update(request, *args, **kwargs)
 
     def partial_update(self, request, *args, **kwargs):
         user = self.get_object()
-        if request.user.role not in ['super_admin', 'company_admin'] and user != request.user:
+        role = getattr(request.user, 'role', None) if getattr(request.user, 'is_authenticated', False) else None
+        if role not in ['super_admin', 'company_admin'] and user != request.user:
             return Response({'detail': 'Можно изменять только свой профиль.'}, status=status.HTTP_403_FORBIDDEN)
         return super().partial_update(request, *args, **kwargs)
 
     def get_queryset(self):
-        user = self.request.user
+        user = getattr(self.request, 'user', None)
+
+        # If unauthenticated, return empty queryset
+        if not getattr(user, 'is_authenticated', False):
+            return User.objects.none()
 
         # Super admin can see all users
-        if user.is_super_admin:
+        if getattr(user, 'is_super_admin', False):
             return User.objects.all()
 
         # Company admin can see users in their companies
-        if user.is_company_admin:
+        if getattr(user, 'is_company_admin', False):
             return User.objects.filter(companies__in=user.companies.all()).distinct()
 
         # Others can only see themselves
@@ -106,7 +116,7 @@ class UserViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def my_customers(self, request):
         """Customers assigned to current agent."""
-        if request.user.role != 'agent':
+        if not getattr(request.user, 'is_authenticated', False) or getattr(request.user, 'role', None) != 'agent':
             return Response({'detail': 'Доступно только агенту'}, status=status.HTTP_403_FORBIDDEN)
 
         from counterparties.models import Customer
@@ -119,7 +129,7 @@ class UserViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def my_sales(self, request):
         """Sales assigned to current agent."""
-        if request.user.role != 'agent':
+        if not getattr(request.user, 'is_authenticated', False) or getattr(request.user, 'role', None) != 'agent':
             return Response({'detail': 'Доступно только агенту'}, status=status.HTTP_403_FORBIDDEN)
 
         from sales.models import Sale
@@ -132,7 +142,7 @@ class UserViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def my_returns(self, request):
         """Customer returns created for current agent sales."""
-        if request.user.role != 'agent':
+        if not getattr(request.user, 'is_authenticated', False) or getattr(request.user, 'role', None) != 'agent':
             return Response({'detail': 'Доступно только агенту'}, status=status.HTTP_403_FORBIDDEN)
 
         from sales.models import SaleReturn
