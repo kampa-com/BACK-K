@@ -30,8 +30,8 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-kampa_password}
       DB_HOST: db
       DB_PORT: 5432
-    ports:
-      - "${APP_PORT:-8000}:8000"
+    expose:
+      - "8000"
     volumes:
       - static_data:/app/staticfiles
       - media_data:/app/media
@@ -40,8 +40,31 @@ services:
       db:
         condition: service_healthy
 
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx:/etc/nginx/conf.d
+      - static_data:/app/staticfiles
+      - media_data:/app/media
+      - certbot_www:/var/www/certbot
+      - certbot_conf:/etc/letsencrypt
+    depends_on:
+      - web
+
+  certbot:
+    image: certbot/certbot:latest
+    volumes:
+      - certbot_www:/var/www/certbot
+      - certbot_conf:/etc/letsencrypt
+
 volumes:
   postgres_data:
   static_data:
   media_data:
   logs_data:
+  certbot_www:
+  certbot_conf:
