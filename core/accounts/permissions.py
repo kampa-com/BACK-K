@@ -103,6 +103,27 @@ class IsLogisticsStaff(permissions.BasePermission):
         )
 
 
+class IsManagerOrLogisticsReadOnly(permissions.BasePermission):
+    """Managers can modify, logistics staff can read."""
+
+    logistics_roles = {
+        'super_admin',
+        'company_admin',
+        'manager',
+        'warehouse_worker',
+        'driver',
+        'agent',
+    }
+    manager_roles = {'super_admin', 'company_admin', 'manager'}
+
+    def has_permission(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return False
+        if request.method in permissions.SAFE_METHODS:
+            return request.user.role in self.logistics_roles
+        return request.user.role in self.manager_roles
+
+
 class IsAccountant(permissions.BasePermission):
     """Permission for accountant and above"""
 

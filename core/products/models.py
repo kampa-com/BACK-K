@@ -121,3 +121,41 @@ class Product(models.Model):
         if price_type == 'regional':
             return self.regional_price
         return self.selling_price
+
+
+class ProductPackage(models.Model):
+    """Alternative package configuration for a product."""
+
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        related_name='packages',
+        verbose_name='Товар'
+    )
+    name = models.CharField('Название упаковки', max_length=100)
+    code = models.CharField('Код упаковки', max_length=50, blank=True)
+    barcode = models.CharField('Штрих-код упаковки', max_length=100, blank=True)
+    units_count = models.DecimalField('Количество базовых единиц', max_digits=12, decimal_places=2)
+    purchase_price = models.DecimalField('Цена закупки упаковки', max_digits=12, decimal_places=2, default=0)
+    selling_price = models.DecimalField('Цена продажи упаковки', max_digits=12, decimal_places=2, default=0)
+    vip_price = models.DecimalField('VIP цена упаковки', max_digits=12, decimal_places=2, default=0)
+    regional_price = models.DecimalField('Региональная цена упаковки', max_digits=12, decimal_places=2, default=0)
+    is_active = models.BooleanField('Активна', default=True)
+    created_at = models.DateTimeField('Дата создания', auto_now_add=True)
+    updated_at = models.DateTimeField('Дата обновления', auto_now=True)
+
+    class Meta:
+        verbose_name = 'Упаковка товара'
+        verbose_name_plural = 'Упаковки товаров'
+        ordering = ['name']
+        unique_together = ['product', 'name']
+
+    def __str__(self):
+        return f'{self.product.name} - {self.name}'
+
+    def get_price_for_type(self, price_type):
+        if price_type == 'vip':
+            return self.vip_price
+        if price_type == 'regional':
+            return self.regional_price
+        return self.selling_price

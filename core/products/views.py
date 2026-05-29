@@ -3,7 +3,9 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
-from django.db.models import Sum
+from django.db.models import DecimalField, Q, Sum, Value
+from django.db.models.functions import Coalesce
+from utils.api import apply_ordering, apply_search, paginate_response
 
 from companies.utils import get_default_company
 from .models import Category, Product
@@ -14,7 +16,7 @@ from .serializers import (
     ProductListSerializer,
     ProductDetailSerializer
 )
-from accounts.permissions import IsManager
+from accounts.permissions import IsManager, IsManagerOrLogisticsReadOnly
 
 
 def get_company_for_create(request):
@@ -64,16 +66,27 @@ class CategoryViewSet(viewsets.ModelViewSet):
         """Get child categories"""
         category = self.get_object()
         children = category.children.all()
-        serializer = CategoryListSerializer(children, many=True)
-        return Response(serializer.data)
+        is_active = request.query_params.get('is_active')
+        if is_active is not None:
+            children = children.filter(is_active=is_active.lower() in {'1', 'true', 'yes'})
+        children = apply_search(children, request, ['name', 'description'])
+        children = apply_ordering(children, request, ['name', 'created_at'], ['name'])
+        return paginate_response(request, children, CategoryListSerializer)
 
     @action(detail=True, methods=['get'])
     def products(self, request, pk=None):
         """Get products in this category"""
         category = self.get_object()
         products = category.products.all()
-        serializer = ProductListSerializer(products, many=True)
-        return Response(serializer.data)
+        is_active = request.query_params.get('is_active')
+        if is_active is not None:
+            products = products.filter(is_active=is_active.lower() in {'1', 'true', 'yes'})
+        warehouse_id = request.query_params.get('warehouse')
+        if warehouse_id:
+            products = products.filter(warehouse_id=warehouse_id)
+        products = apply_search(products, request, ['name', 'sku', 'barcode', 'description'])
+        products = apply_ordering(products, request, ['name', 'created_at', 'selling_price', 'vip_price', 'regional_price', 'purchase_price'], ['name'])
+        return paginate_response(request, products, ProductListSerializer)
 
 
 class ProductViewSet(viewsets.ModelViewSet):
@@ -89,11 +102,14 @@ class ProductViewSet(viewsets.ModelViewSet):
     low_stock: Get products with low stock
     """
     queryset = Product.objects.all()
-    permission_classes = [IsAuthenticated, IsManager]
+    permission_classes = [IsAuthenticated, IsManagerOrLogisticsReadOnly]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['company', 'category', 'warehouse', 'unit', 'is_active']
     search_fields = ['name', 'sku', 'barcode', 'description']
-    ordering_fields = ['name', 'created_at', 'selling_price', 'vip_price', 'regional_price', 'purchase_price']
+    ordering_fields = [
+        'name', 'created_at', 'selling_price', 'vip_price', 'regional_price', 'purchase_price',
+        'total_stock', 'reserved_stock', 'available_stock'
+    ]
     ordering = ['name']
 
     def get_serializer_class(self):
@@ -104,7 +120,29 @@ class ProductViewSet(viewsets.ModelViewSet):
         return ProductSerializer
 
     def get_queryset(self):
-        return Product.objects.select_related('category', 'company', 'warehouse', 'created_by')
+        warehouse_id = self.request.query_params.get('warehouse')
+        stock_filter = Q()
+        if warehouse_id:
+            stock_filter = Q(stocks__warehouse_id=warehouse_id)
+
+        zero = Value(0, output_field=DecimalField(max_digits=12, decimal_places=2))
+        return Product.objects.select_related('category', 'company', 'warehouse', 'created_by').prefetch_related('packages').annotate(
+            total_stock=Coalesce(
+                Sum('stocks__quantity', filter=stock_filter),
+                zero,
+            ),
+            reserved_stock=Coalesce(
+                Sum('stocks__reserved', filter=stock_filter),
+                zero,
+            ),
+            available_stock=Coalesce(
+                Sum('stocks__quantity', filter=stock_filter),
+                zero,
+            ) - Coalesce(
+                Sum('stocks__reserved', filter=stock_filter),
+                zero,
+            ),
+        )
 
     def create(self, request, *args, **kwargs):
         company, error_response = get_company_for_create(request)
@@ -130,9 +168,13 @@ class ProductViewSet(viewsets.ModelViewSet):
 
             if total_stock < product.min_stock:
                 products.append(product)
-
-        serializer = self.get_serializer(products, many=True)
-        return Response(serializer.data)
+        products_qs = Product.objects.filter(id__in=[product.id for product in products])
+        warehouse_id = request.query_params.get('warehouse')
+        if warehouse_id:
+            products_qs = products_qs.filter(warehouse_id=warehouse_id)
+        products_qs = apply_search(products_qs, request, ['name', 'sku', 'barcode', 'description'])
+        products_qs = apply_ordering(products_qs, request, ['name', 'created_at', 'selling_price', 'vip_price', 'regional_price', 'purchase_price'], ['name'])
+        return paginate_response(request, products_qs, ProductListSerializer, context=self.get_serializer_context())
 
     @action(detail=False, methods=['get'], url_path='by-barcode')
     def by_barcode(self, request):

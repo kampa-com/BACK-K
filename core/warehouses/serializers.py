@@ -32,27 +32,43 @@ class StockSerializer(serializers.ModelSerializer):
     product_id = serializers.IntegerField(source='product.id', write_only=True)
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     available = serializers.ReadOnlyField()
+    note = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
     class Meta:
         model = Stock
         fields = (
             'id', 'product', 'product_id', 'warehouse', 'warehouse_name',
-            'quantity', 'reserved', 'available', 'updated_at'
+            'quantity', 'reserved', 'available', 'updated_at', 'note'
         )
         read_only_fields = ('id', 'updated_at')
 
     def create(self, validated_data):
+        validated_data.pop('note', None)
         product_id = validated_data.pop('product')['id']
         from products.models import Product
         product = Product.objects.get(id=product_id)
         return Stock.objects.create(product=product, **validated_data)
 
     def update(self, instance, validated_data):
+        validated_data.pop('note', None)
         if 'product' in validated_data:
             product_id = validated_data.pop('product')['id']
             from products.models import Product
             instance.product = Product.objects.get(id=product_id)
         return super().update(instance, validated_data)
+
+    def validate(self, attrs):
+        quantity = attrs.get('quantity', getattr(self.instance, 'quantity', None))
+        reserved = attrs.get('reserved', getattr(self.instance, 'reserved', None))
+
+        if quantity is not None and quantity < 0:
+            raise serializers.ValidationError({'quantity': 'Количество не может быть отрицательным.'})
+        if reserved is not None and reserved < 0:
+            raise serializers.ValidationError({'reserved': 'Резерв не может быть отрицательным.'})
+        if quantity is not None and reserved is not None and reserved > quantity:
+            raise serializers.ValidationError({'reserved': 'Резерв не может быть больше количества.'})
+
+        return attrs
 
 
 class StockListSerializer(serializers.ModelSerializer):
@@ -90,3 +106,65 @@ class StockMovementSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user
         return super().create(validated_data)
+
+
+class StockAdjustmentSerializer(serializers.Serializer):
+    """Serializer for manual stock adjustments."""
+
+    quantity = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+    reserved = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+    note = serializers.CharField(required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        stock = self.context['stock']
+        quantity = attrs.get('quantity', stock.quantity)
+        reserved = attrs.get('reserved', stock.reserved)
+
+        if 'quantity' not in attrs and 'reserved' not in attrs:
+            raise serializers.ValidationError('Укажите quantity, reserved или оба поля.')
+        if quantity < 0:
+            raise serializers.ValidationError({'quantity': 'Количество не может быть отрицательным.'})
+        if reserved < 0:
+            raise serializers.ValidationError({'reserved': 'Резерв не может быть отрицательным.'})
+        if reserved > quantity:
+            raise serializers.ValidationError({'reserved': 'Резерв не может быть больше количества.'})
+
+        return attrs
+
+
+class StockBulkAdjustmentSerializer(serializers.Serializer):
+    """Serializer for creating or adjusting stock by product and warehouse."""
+
+    product_id = serializers.IntegerField()
+    warehouse = serializers.IntegerField()
+    quantity = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+    reserved = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+    note = serializers.CharField(required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        if 'quantity' not in attrs and 'reserved' not in attrs:
+            raise serializers.ValidationError('Укажите quantity, reserved или оба поля.')
+
+        from products.models import Product
+
+        try:
+            attrs['product'] = Product.objects.get(id=attrs['product_id'])
+        except Product.DoesNotExist as exc:
+            raise serializers.ValidationError({'product_id': 'Товар не найден.'}) from exc
+
+        try:
+            attrs['warehouse_obj'] = Warehouse.objects.get(id=attrs['warehouse'])
+        except Warehouse.DoesNotExist as exc:
+            raise serializers.ValidationError({'warehouse': 'Склад не найден.'}) from exc
+
+        quantity = attrs.get('quantity', 0)
+        reserved = attrs.get('reserved', 0)
+
+        if quantity < 0:
+            raise serializers.ValidationError({'quantity': 'Количество не может быть отрицательным.'})
+        if reserved < 0:
+            raise serializers.ValidationError({'reserved': 'Резерв не может быть отрицательным.'})
+        if reserved > quantity:
+            raise serializers.ValidationError({'reserved': 'Резерв не может быть больше количества.'})
+
+        return attrs

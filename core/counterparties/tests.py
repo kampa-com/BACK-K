@@ -1,3 +1,192 @@
-from django.test import TestCase
+from datetime import date
+from decimal import Decimal
 
-# Create your tests here.
+from rest_framework.test import APITestCase
+
+from accounts.models import User
+from companies.models import Company
+from counterparties.models import Customer, DebtEntry, Supplier
+from finance.models import Cashbox, Payment
+from products.models import Product
+from purchases.models import Purchase, PurchaseItem
+from sales.models import Sale, SaleItem
+from warehouses.models import Warehouse
+
+
+class CounterpartyDebtHistoryTests(APITestCase):
+    def setUp(self):
+        self.manager = User.objects.create_user(
+            email='manager-debt@example.com',
+            password='testpass123',
+            first_name='Debt',
+            last_name='Manager',
+            role='manager',
+        )
+        self.agent = User.objects.create_user(
+            email='agent-debt@example.com',
+            password='testpass123',
+            first_name='Debt',
+            last_name='Agent',
+            role='agent',
+        )
+        self.company = Company.objects.create(
+            name='Kampa Debts',
+            legal_name='Kampa Debts LLC',
+            inn='111222333',
+            address='Bishkek',
+            phone='+996555000111',
+            created_by=self.manager,
+        )
+        self.customer = Customer.objects.create(
+            name='Debt Customer',
+            company=self.company,
+            phone='+996555100100',
+            agent=self.agent,
+            created_by=self.manager,
+        )
+        self.supplier = Supplier.objects.create(
+            name='Debt Supplier',
+            company=self.company,
+            phone='+996555200200',
+            created_by=self.manager,
+        )
+        self.warehouse = Warehouse.objects.create(
+            name='Debt Warehouse',
+            company=self.company,
+            created_by=self.manager,
+        )
+        self.product = Product.objects.create(
+            name='Debt Product',
+            sku='DEBT-1',
+            unit='pcs',
+            company=self.company,
+            purchase_price=Decimal('50.00'),
+            selling_price=Decimal('100.00'),
+            created_by=self.manager,
+        )
+        self.cashbox = Cashbox.objects.create(
+            name='Main Cashbox',
+            type='cash',
+            company=self.company,
+            created_by=self.manager,
+        )
+        self.client.force_authenticate(self.manager)
+
+    def test_debt_entries_are_synced_from_sales_purchases_and_payments(self):
+        sale = Sale.objects.create(
+            date=date(2026, 5, 25),
+            company=self.company,
+            customer=self.customer,
+            warehouse=self.warehouse,
+            created_by=self.manager,
+        )
+        SaleItem.objects.create(
+            sale=sale,
+            product=self.product,
+            quantity=Decimal('2.00'),
+            price=Decimal('100.00'),
+        )
+        sale.calculate_total()
+
+        purchase = Purchase.objects.create(
+            date=date(2026, 5, 25),
+            company=self.company,
+            supplier=self.supplier,
+            warehouse=self.warehouse,
+            created_by=self.manager,
+        )
+        PurchaseItem.objects.create(
+            purchase=purchase,
+            product=self.product,
+            quantity=Decimal('3.00'),
+            price=Decimal('40.00'),
+        )
+        purchase.calculate_total()
+
+        Payment.objects.create(
+            date=date(2026, 5, 26),
+            company=self.company,
+            cashbox=self.cashbox,
+            direction='in',
+            amount=Decimal('70.00'),
+            sale=sale,
+            created_by=self.manager,
+        )
+        Payment.objects.create(
+            date=date(2026, 5, 26),
+            company=self.company,
+            cashbox=self.cashbox,
+            direction='out',
+            amount=Decimal('30.00'),
+            purchase=purchase,
+            created_by=self.manager,
+        )
+
+        self.customer.refresh_from_db()
+        self.supplier.refresh_from_db()
+        sale.refresh_from_db()
+        purchase.refresh_from_db()
+
+        self.assertEqual(sale.paid_amount, Decimal('70.00'))
+        self.assertEqual(purchase.paid_amount, Decimal('30.00'))
+        self.assertEqual(self.customer.balance, Decimal('130.00'))
+        self.assertEqual(self.supplier.balance, Decimal('90.00'))
+        self.assertEqual(DebtEntry.objects.filter(customer=self.customer).count(), 2)
+        self.assertEqual(DebtEntry.objects.filter(supplier=self.supplier).count(), 2)
+
+    def test_manager_can_add_manual_customer_debt_and_view_history(self):
+        response = self.client.post(
+            f'/api/v1/customers/{self.customer.id}/add_manual_debt/',
+            {
+                'date': '2026-05-27',
+                'amount': '250.00',
+                'note': 'Manual opening balance',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['source_type'], 'manual')
+        self.assertEqual(response.data['direction'], 'increase')
+        self.assertEqual(response.data['amount'], '250.00')
+
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.balance, Decimal('250.00'))
+
+        history_response = self.client.get(f'/api/v1/customers/{self.customer.id}/debt_history/')
+        self.assertEqual(history_response.status_code, 200)
+        rows = history_response.data['results'] if isinstance(history_response.data, dict) else history_response.data
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['note'], 'Manual opening balance')
+
+    def test_debts_report_uses_counterparty_balances_and_recent_entries(self):
+        DebtEntry.objects.create(
+            date=date(2026, 5, 20),
+            company=self.company,
+            customer=self.customer,
+            source_type='manual',
+            direction='increase',
+            amount=Decimal('300.00'),
+            note='Customer manual debt',
+            created_by=self.manager,
+        )
+        DebtEntry.objects.create(
+            date=date(2026, 5, 21),
+            company=self.company,
+            supplier=self.supplier,
+            source_type='manual',
+            direction='increase',
+            amount=Decimal('180.00'),
+            note='Supplier carryover',
+            created_by=self.manager,
+        )
+
+        report_response = self.client.get('/api/v1/reports/debts/')
+
+        self.assertEqual(report_response.status_code, 200)
+        self.assertEqual(report_response.data['summary']['receivables_total'], '300.00')
+        self.assertEqual(report_response.data['summary']['payables_total'], '180.00')
+        self.assertEqual(report_response.data['summary']['net_position'], '120.00')
+        self.assertEqual(report_response.data['receivables'][0]['customer_id'], self.customer.id)
+        self.assertEqual(report_response.data['payables'][0]['supplier_id'], self.supplier.id)
+        self.assertEqual(report_response.data['recent_entries'][0]['counterparty_type'], 'supplier')

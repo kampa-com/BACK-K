@@ -22,15 +22,15 @@ class SaleExpenseInline(admin.TabularInline):
 
 @admin.register(Sale)
 class SaleAdmin(admin.ModelAdmin):
-    list_display = ('number', 'date', 'customer', 'delivery_responsible_type', 'assigned_agent', 'assigned_driver', 'warehouse', 'price_type', 'payment_type', 'total_amount', 'status', 'delivery_status', 'created_at')
-    list_filter = ('status', 'delivery_status', 'delivery_responsible_type', 'assigned_agent', 'assigned_driver', 'price_type', 'payment_type', 'date', 'created_at')
-    search_fields = ('number', 'customer__name', 'assigned_agent__first_name', 'assigned_agent__last_name', 'assigned_driver__first_name', 'assigned_driver__last_name')
+    list_display = ('number', 'date', 'customer', 'delivery_responsible_type', 'assigned_agent', 'warehouse', 'price_type', 'payment_type', 'total_amount', 'status', 'delivery_status', 'created_at')
+    list_filter = ('status', 'delivery_status', 'delivery_responsible_type', 'assigned_agent', 'price_type', 'payment_type', 'date', 'created_at')
+    search_fields = ('number', 'customer__name', 'assigned_agent__first_name', 'assigned_agent__last_name')
     inlines = [SaleItemInline, SaleExpenseInline]
     readonly_fields = ('total_amount', 'created_at', 'updated_at', 'created_by')
-    raw_id_fields = ('company', 'customer', 'warehouse', 'assigned_agent', 'assigned_driver', 'delivery_confirmed_by')
+    raw_id_fields = ('company', 'customer', 'warehouse', 'assigned_agent', 'delivery_confirmed_by')
     fieldsets = (
         ('Основная информация', {
-            'fields': ('number', 'date', 'company', 'customer', 'warehouse', 'delivery_responsible_type', 'assigned_agent', 'assigned_driver', 'status')
+            'fields': ('number', 'date', 'company', 'customer', 'warehouse', 'delivery_responsible_type', 'assigned_agent', 'status')
         }),
         ('Доставка', {
             'fields': ('delivery_status', 'delivered_at', 'delivery_checked_at', 'delivery_confirmed_by', 'delivery_note')

@@ -154,11 +154,14 @@ class Payment(models.Model):
                 old_sale.recalculate_paid_amount()
             if old_purchase and old_purchase != self.purchase:
                 old_purchase.recalculate_paid_amount()
+            from counterparties.models import DebtEntry
+            DebtEntry.sync_from_payment(self)
 
     def delete(self, *args, **kwargs):
         cashbox = self.cashbox
         sale = self.sale
         purchase = self.purchase
+        payment_id = self.id
 
         with transaction.atomic():
             super().delete(*args, **kwargs)
@@ -167,6 +170,8 @@ class Payment(models.Model):
                 sale.recalculate_paid_amount()
             if purchase:
                 purchase.recalculate_paid_amount()
+            from counterparties.models import DebtEntry
+            DebtEntry.delete_for_source('payment', payment_id)
 
     def _recalculate_document_paid_amount(self):
         if self.sale:

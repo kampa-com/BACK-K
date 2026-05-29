@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth import update_session_auth_hash
+from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
 from .models import User
 from .serializers import (
@@ -122,9 +123,13 @@ class UserViewSet(viewsets.ModelViewSet):
         from counterparties.models import Customer
         from counterparties.serializers import CustomerListSerializer
 
-        customers = Customer.objects.filter(agent=request.user).order_by('name')
-        serializer = CustomerListSerializer(customers, many=True)
-        return Response(serializer.data)
+        customers = Customer.objects.filter(agent=request.user)
+        customers = apply_search(customers, request, ['name', 'phone', 'email', 'contact_person'])
+        is_active = request.query_params.get('is_active')
+        if is_active is not None:
+            customers = customers.filter(is_active=is_active.lower() in {'1', 'true', 'yes'})
+        customers = apply_ordering(customers, request, ['name', 'created_at', 'balance'], ['name'])
+        return paginate_response(request, customers, CustomerListSerializer)
 
     @action(detail=False, methods=['get'])
     def my_sales(self, request):
@@ -135,9 +140,17 @@ class UserViewSet(viewsets.ModelViewSet):
         from sales.models import Sale
         from sales.serializers import SaleListSerializer
 
-        sales = Sale.objects.filter(assigned_agent=request.user).order_by('-date', '-created_at')
-        serializer = SaleListSerializer(sales, many=True)
-        return Response(serializer.data)
+        sales = Sale.objects.filter(assigned_agent=request.user)
+        sales = apply_date_range(sales, request, 'date')
+        status_value = request.query_params.get('status')
+        if status_value:
+            sales = sales.filter(status=status_value)
+        delivery_status = request.query_params.get('delivery_status')
+        if delivery_status:
+            sales = sales.filter(delivery_status=delivery_status)
+        sales = apply_search(sales, request, ['number', 'customer__name', 'note'])
+        sales = apply_ordering(sales, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
+        return paginate_response(request, sales, SaleListSerializer)
 
     @action(detail=False, methods=['get'])
     def my_returns(self, request):
@@ -148,6 +161,14 @@ class UserViewSet(viewsets.ModelViewSet):
         from sales.models import SaleReturn
         from sales.serializers import SaleReturnListSerializer
 
-        returns = SaleReturn.objects.filter(sale__assigned_agent=request.user).order_by('-date', '-created_at')
-        serializer = SaleReturnListSerializer(returns, many=True)
-        return Response(serializer.data)
+        returns = SaleReturn.objects.filter(sale__assigned_agent=request.user)
+        returns = apply_date_range(returns, request, 'date')
+        status_value = request.query_params.get('status')
+        if status_value:
+            returns = returns.filter(status=status_value)
+        resolution = request.query_params.get('resolution')
+        if resolution:
+            returns = returns.filter(resolution=resolution)
+        returns = apply_search(returns, request, ['number', 'sale__number', 'customer__name', 'note'])
+        returns = apply_ordering(returns, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
+        return paginate_response(request, returns, SaleReturnListSerializer)

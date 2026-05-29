@@ -1,13 +1,15 @@
 from decimal import Decimal
 
+from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
-from rest_framework import viewsets, filters
+from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
+from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
 from purchases.models import Purchase
 from sales.models import Sale
@@ -16,9 +18,11 @@ from .serializers import (
     WarehouseSerializer,
     StockSerializer,
     StockListSerializer,
-    StockMovementSerializer
+    StockMovementSerializer,
+    StockAdjustmentSerializer,
+    StockBulkAdjustmentSerializer,
 )
-from accounts.permissions import IsManager
+from accounts.permissions import IsManager, IsManagerOrLogisticsReadOnly
 from utils.helpers import get_date_range
 
 
@@ -61,7 +65,7 @@ class WarehouseViewSet(viewsets.ModelViewSet):
     """
     queryset = Warehouse.objects.all()
     serializer_class = WarehouseSerializer
-    permission_classes = [IsAuthenticated, IsManager]
+    permission_classes = [IsAuthenticated, IsManagerOrLogisticsReadOnly]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['company', 'is_active']
     search_fields = ['name', 'address']
@@ -76,16 +80,31 @@ class WarehouseViewSet(viewsets.ModelViewSet):
         """Get stocks in this warehouse"""
         warehouse = self.get_object()
         stocks = warehouse.stocks.select_related('product')
-        serializer = StockListSerializer(stocks, many=True)
-        return Response(serializer.data)
+        product_id = request.query_params.get('product')
+        if product_id:
+            stocks = stocks.filter(product_id=product_id)
+        stocks = apply_search(stocks, request, ['product__name', 'product__sku'])
+        stocks = apply_ordering(stocks, request, ['quantity', 'updated_at', 'product__name'], ['-updated_at'])
+        return paginate_response(request, stocks, StockListSerializer)
 
     @action(detail=True, methods=['get'])
     def movements(self, request, pk=None):
         """Get stock movements for this warehouse"""
         warehouse = self.get_object()
-        movements = warehouse.movements.select_related('product', 'created_by').order_by('-created_at')[:50]
-        serializer = StockMovementSerializer(movements, many=True)
-        return Response(serializer.data)
+        movements = warehouse.movements.select_related('product', 'created_by')
+        product_id = request.query_params.get('product')
+        if product_id:
+            movements = movements.filter(product_id=product_id)
+        movement_type = request.query_params.get('movement_type')
+        if movement_type:
+            movements = movements.filter(movement_type=movement_type)
+        reference_type = request.query_params.get('reference_type')
+        if reference_type:
+            movements = movements.filter(reference_type=reference_type)
+        movements = apply_date_range(movements, request, 'created_at__date')
+        movements = apply_search(movements, request, ['product__name', 'note'])
+        movements = apply_ordering(movements, request, ['created_at', 'quantity'], ['-created_at'])
+        return paginate_response(request, movements, StockMovementSerializer)
 
 
 class StockViewSet(viewsets.ModelViewSet):
@@ -108,10 +127,127 @@ class StockViewSet(viewsets.ModelViewSet):
     def get_serializer_class(self):
         if self.action == 'list':
             return StockListSerializer
+        if self.action == 'create_or_adjust':
+            return StockBulkAdjustmentSerializer
+        if self.action == 'adjust':
+            return StockAdjustmentSerializer
         return StockSerializer
 
     def get_queryset(self):
         return Stock.objects.select_related('product', 'warehouse')
+
+    def _apply_stock_adjustment(self, stock, validated_data, user):
+        old_quantity = stock.quantity
+        old_reserved = stock.reserved
+        note = validated_data.pop('note', '')
+
+        quantity = validated_data.get('quantity', old_quantity)
+        reserved = validated_data.get('reserved', old_reserved)
+        quantity_delta = quantity - old_quantity
+
+        with transaction.atomic():
+            stock.quantity = quantity
+            stock.reserved = reserved
+            stock.save(update_fields=['quantity', 'reserved', 'updated_at'])
+
+            if quantity != old_quantity or reserved != old_reserved:
+                self._create_adjustment_movement(
+                    stock=stock,
+                    quantity_delta=quantity_delta,
+                    old_quantity=old_quantity,
+                    old_reserved=old_reserved,
+                    note=note,
+                    user=user,
+                )
+
+        return stock
+
+    def _create_adjustment_movement(self, stock, quantity_delta, old_quantity, old_reserved, note, user):
+        change_note = (
+            f'Ручная корректировка остатка. Было: qty={old_quantity}, reserved={old_reserved}. '
+            f'Стало: qty={stock.quantity}, reserved={stock.reserved}.'
+        )
+        if note:
+            change_note = f'{change_note} {note}'
+
+        StockMovement.objects.create(
+            product=stock.product,
+            warehouse=stock.warehouse,
+            movement_type='adjustment',
+            quantity=abs(quantity_delta),
+            reference_type='manual_adjustment',
+            reference_id=stock.id,
+            note=change_note,
+            created_by=user,
+        )
+
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        stock = self._apply_stock_adjustment(instance, dict(serializer.validated_data), request.user)
+        response_serializer = StockSerializer(stock, context=self.get_serializer_context())
+        return Response(response_serializer.data)
+
+    def partial_update(self, request, *args, **kwargs):
+        kwargs['partial'] = True
+        return self.update(request, *args, **kwargs)
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        stock = serializer.save()
+
+        if stock.quantity != 0 or stock.reserved != 0:
+            self._create_adjustment_movement(
+                stock=stock,
+                quantity_delta=stock.quantity,
+                old_quantity=Decimal('0.00'),
+                old_reserved=Decimal('0.00'),
+                note=request.data.get('note', 'Начальная установка остатка.'),
+                user=request.user,
+            )
+
+        headers = self.get_success_headers(serializer.data)
+        response_serializer = StockSerializer(stock, context=self.get_serializer_context())
+        return Response(response_serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    @action(detail=True, methods=['post'])
+    def adjust(self, request, pk=None):
+        """Manually adjust stock without sale or purchase."""
+        stock = self.get_object()
+        serializer = self.get_serializer(data=request.data, context={'stock': stock, 'request': request})
+        serializer.is_valid(raise_exception=True)
+        self._apply_stock_adjustment(stock, dict(serializer.validated_data), request.user)
+        response_serializer = StockSerializer(stock, context=self.get_serializer_context())
+        return Response({
+            'detail': 'Остаток скорректирован.',
+            'stock': response_serializer.data,
+        })
+
+    @action(detail=False, methods=['post'], url_path='adjust')
+    def create_or_adjust(self, request):
+        """Create missing stock row for a new product or adjust an existing one."""
+        serializer = self.get_serializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+
+        stock, _ = Stock.objects.get_or_create(
+            product=serializer.validated_data['product'],
+            warehouse=serializer.validated_data['warehouse_obj'],
+        )
+        validated_data = {
+            'quantity': serializer.validated_data.get('quantity', stock.quantity),
+            'reserved': serializer.validated_data.get('reserved', stock.reserved),
+            'note': serializer.validated_data.get('note', ''),
+        }
+        self._apply_stock_adjustment(stock, validated_data, request.user)
+
+        response_serializer = StockSerializer(stock, context=self.get_serializer_context())
+        return Response({
+            'detail': 'Остаток скорректирован.',
+            'stock': response_serializer.data,
+        })
 
 
 class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):

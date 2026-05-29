@@ -3,8 +3,8 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from companies.utils import get_default_company
-from products.models import Product
-from sales.models import Sale, SaleExpense, SaleItem, SaleReturn, SaleReturnItem
+from products.models import Product, ProductPackage
+from sales.models import Sale, SaleExpense, SaleItem, SaleItemPackage, SaleReturn, SaleReturnItem
 from warehouses.models import Stock
 
 
@@ -99,9 +99,64 @@ class SaleItemSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class PackageAwareSaleItemSerializer(SaleItemSerializer):
+    package = serializers.PrimaryKeyRelatedField(
+        queryset=ProductPackage.objects.filter(is_active=True),
+        required=False,
+        allow_null=True,
+        write_only=True,
+    )
+    package_id = serializers.IntegerField(source='package_selection.package_id', read_only=True)
+    package_name = serializers.CharField(source='package_selection.package.name', read_only=True)
+    package_quantity = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True)
+    package_units_count = serializers.DecimalField(source='package_selection.package.units_count', max_digits=12, decimal_places=2, read_only=True)
+    package_price = serializers.SerializerMethodField()
+
+    class Meta(SaleItemSerializer.Meta):
+        fields = SaleItemSerializer.Meta.fields + (
+            'package', 'package_id', 'package_name', 'package_quantity', 'package_units_count', 'package_price'
+        )
+        extra_kwargs = {
+            **SaleItemSerializer.Meta.extra_kwargs,
+            'quantity': {'required': False},
+        }
+
+    def validate(self, attrs):
+        package = attrs.get('package')
+        package_quantity = attrs.get('package_quantity')
+
+        attrs = super().validate(attrs)
+
+        if package:
+            if package.product_id != attrs['product'].id:
+                raise serializers.ValidationError({
+                    'package': 'Выбранная упаковка не принадлежит товару.'
+                })
+            if package_quantity is None or package_quantity <= 0:
+                raise serializers.ValidationError({
+                    'package_quantity': 'Количество упаковок должно быть больше нуля.'
+                })
+            attrs['quantity'] = package.units_count * package_quantity
+
+        return attrs
+
+    def get_package_price(self, obj):
+        selection = getattr(obj, 'package_selection', None)
+        if not selection:
+            return None
+        return obj.price * selection.package.units_count
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        selection = getattr(instance, 'package_selection', None)
+        if selection:
+            data['package_quantity'] = f'{selection.package_quantity:.2f}'
+        return data
+
+
 class SaleSerializer(serializers.ModelSerializer):
     """Serializer for sale model."""
-    items = SaleItemSerializer(many=True, read_only=False, required=False)
+    items = PackageAwareSaleItemSerializer(many=True, read_only=False, required=False)
     customer_name = serializers.SerializerMethodField()
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
@@ -143,6 +198,7 @@ class SaleSerializer(serializers.ModelSerializer):
             'id', 'number', 'delivery_status', 'delivered_at',
             'delivery_checked_at', 'delivery_confirmed_by',
             'delivery_note', 'unloaded_at', 'unloaded_by',
+            'assigned_driver',
             'payment_marked_at', 'payment_marked_by',
             'payment_reviewed_at', 'payment_reviewed_by',
             'payment_rejection_note', 'total_amount', 'paid_amount',
@@ -160,27 +216,31 @@ class SaleSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('У выбранного пользователя должна быть роль agent.')
         return value
 
-    def validate_assigned_driver(self, value):
-        if value and value.role != 'driver':
-            raise serializers.ValidationError('У выбранного пользователя должна быть роль driver.')
-        return value
-
     def validate(self, attrs):
+        request = self.context.get('request')
+        is_manager = bool(request and request.user.role in {'super_admin', 'company_admin', 'manager'})
+        is_agent = bool(request and request.user.role == 'agent')
         delivery_type = attrs.get('delivery_responsible_type', getattr(self.instance, 'delivery_responsible_type', 'agent'))
         assigned_agent = attrs.get('assigned_agent', getattr(self.instance, 'assigned_agent', None))
-        assigned_driver = attrs.get('assigned_driver', getattr(self.instance, 'assigned_driver', None))
         customer = attrs.get('customer', getattr(self.instance, 'customer', None))
         warehouse = attrs.get('warehouse', getattr(self.instance, 'warehouse', None))
         items_data = attrs.get('items')
 
         if delivery_type == 'agent':
+            if is_agent and not assigned_agent:
+                attrs['assigned_agent'] = request.user
             if not assigned_agent and customer and customer.agent:
                 attrs['assigned_agent'] = customer.agent
-            if not attrs.get('assigned_agent', assigned_agent):
+            if not attrs.get('assigned_agent', assigned_agent) and not (is_manager or is_agent):
                 raise serializers.ValidationError({'assigned_agent': 'Выберите агента для доставки.'})
 
-        if delivery_type == 'driver' and not assigned_driver:
-            raise serializers.ValidationError({'assigned_driver': 'Выберите водителя для доставки.'})
+        if is_agent:
+            selected_customer = attrs.get('customer', customer)
+            selected_agent = attrs.get('assigned_agent', assigned_agent)
+            if selected_customer and selected_customer.agent_id != request.user.id:
+                raise serializers.ValidationError({'customer': 'РђРіРµРЅС‚ РјРѕР¶РµС‚ СЃРѕР·РґР°РІР°С‚СЊ Р·Р°СЏРІРєРё С‚РѕР»СЊРєРѕ РґР»СЏ СЃРІРѕРёС… РєР»РёРµРЅС‚РѕРІ.'})
+            if selected_agent and selected_agent.id != request.user.id:
+                raise serializers.ValidationError({'assigned_agent': 'РђРіРµРЅС‚ РЅРµ РјРѕР¶РµС‚ РЅР°Р·РЅР°С‡Р°С‚СЊ РґСЂСѓРіРѕРіРѕ Р°РіРµРЅС‚Р° РЅР° СЃРІРѕСЋ Р·Р°СЏРІРєСѓ.'})
 
         if items_data is not None:
             validate_sale_stock_availability(warehouse, items_data)
@@ -199,9 +259,21 @@ class SaleSerializer(serializers.ModelSerializer):
         sale = Sale.objects.create(**validated_data)
 
         for item_data in items_data:
+            package = item_data.pop('package', None)
+            package_quantity = item_data.pop('package_quantity', None)
             if item_data.get('price') is None:
-                item_data['price'] = item_data['product'].get_price_for_type(sale.price_type)
-            SaleItem.objects.create(sale=sale, **item_data)
+                if package:
+                    package_price = package.get_price_for_type(sale.price_type)
+                    item_data['price'] = package_price / package.units_count
+                else:
+                    item_data['price'] = item_data['product'].get_price_for_type(sale.price_type)
+            sale_item = SaleItem.objects.create(sale=sale, **item_data)
+            if package:
+                SaleItemPackage.objects.create(
+                    sale_item=sale_item,
+                    package=package,
+                    package_quantity=package_quantity,
+                )
 
         sale.calculate_total()
         return sale
@@ -216,9 +288,21 @@ class SaleSerializer(serializers.ModelSerializer):
         if items_data is not None:
             instance.items.all().delete()
             for item_data in items_data:
+                package = item_data.pop('package', None)
+                package_quantity = item_data.pop('package_quantity', None)
                 if item_data.get('price') is None:
-                    item_data['price'] = item_data['product'].get_price_for_type(instance.price_type)
-                SaleItem.objects.create(sale=instance, **item_data)
+                    if package:
+                        package_price = package.get_price_for_type(instance.price_type)
+                        item_data['price'] = package_price / package.units_count
+                    else:
+                        item_data['price'] = item_data['product'].get_price_for_type(instance.price_type)
+                sale_item = SaleItem.objects.create(sale=instance, **item_data)
+                if package:
+                    SaleItemPackage.objects.create(
+                        sale_item=sale_item,
+                        package=package,
+                        package_quantity=package_quantity,
+                    )
             instance.calculate_total()
 
         return instance
@@ -231,7 +315,6 @@ class SaleListSerializer(serializers.ModelSerializer):
     price_type_display = serializers.CharField(source='get_price_type_display', read_only=True)
     delivery_responsible_type_display = serializers.CharField(source='get_delivery_responsible_type_display', read_only=True)
     assigned_agent_name = serializers.CharField(source='assigned_agent.get_full_name', read_only=True)
-    assigned_driver_name = serializers.CharField(source='assigned_driver.get_full_name', read_only=True)
     delivery_status_display = serializers.CharField(source='get_delivery_status_display', read_only=True)
     unloaded_by_name = serializers.CharField(source='unloaded_by.get_full_name', read_only=True)
     payment_marked_by_name = serializers.CharField(source='payment_marked_by.get_full_name', read_only=True)
@@ -246,7 +329,7 @@ class SaleListSerializer(serializers.ModelSerializer):
             'id', 'number', 'date', 'customer_name', 'status', 'status_display',
             'payment_type', 'on_credit', 'price_type', 'price_type_display',
             'delivery_responsible_type', 'delivery_responsible_type_display',
-            'assigned_agent_name', 'assigned_driver_name', 'delivery_status',
+            'assigned_agent_name', 'delivery_status',
             'delivery_status_display', 'total_amount', 'paid_amount', 'balance',
             'expenses_total', 'net_amount', 'unloaded_at', 'unloaded_by_name',
             'payment_marked_at', 'payment_marked_by_name',
@@ -504,14 +587,36 @@ class SaleInvoiceItemSerializer(serializers.ModelSerializer):
     barcode = serializers.CharField(source='product.barcode', read_only=True)
     unit = serializers.CharField(source='product.unit', read_only=True)
     unit_display = serializers.CharField(source='product.get_unit_display', read_only=True)
+    package_name = serializers.CharField(source='package_selection.package.name', read_only=True)
+    package_quantity = serializers.SerializerMethodField()
+    package_units_count = serializers.DecimalField(
+        source='package_selection.package.units_count',
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    package_price = serializers.SerializerMethodField()
     total = serializers.ReadOnlyField()
 
     class Meta:
         model = SaleItem
         fields = (
             'id', 'product_id', 'product_name', 'sku', 'barcode',
-            'unit', 'unit_display', 'quantity', 'price', 'total'
+            'unit', 'unit_display', 'package_name', 'package_quantity',
+            'package_units_count', 'package_price', 'quantity', 'price', 'total'
         )
+
+    def get_package_quantity(self, obj):
+        selection = getattr(obj, 'package_selection', None)
+        if not selection:
+            return None
+        return f'{selection.package_quantity:.2f}'
+
+    def get_package_price(self, obj):
+        selection = getattr(obj, 'package_selection', None)
+        if not selection:
+            return None
+        return obj.price * selection.package.units_count
 
 
 class SaleInvoiceSerializer(serializers.ModelSerializer):
@@ -554,5 +659,5 @@ class SaleInvoiceSerializer(serializers.ModelSerializer):
         return {
             'released_by': '',
             'received_by': '',
-            'driver': '',
+            'agent': '',
         }

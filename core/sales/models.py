@@ -35,7 +35,6 @@ class Sale(models.Model):
     ]
     DELIVERY_RESPONSIBLE_TYPE_CHOICES = [
         ('agent', 'Агент'),
-        ('driver', 'Водитель'),
         ('pickup', 'Самовывоз клиентом'),
     ]
 
@@ -161,6 +160,8 @@ class Sale(models.Model):
         if self.customer_id and not self.price_type:
             self.price_type = self.customer.price_type
         super().save(*args, **kwargs)
+        from counterparties.models import DebtEntry
+        DebtEntry.sync_from_sale(self)
 
     def calculate_total(self):
         total = self.items.aggregate(
@@ -187,6 +188,79 @@ class Sale(models.Model):
     @property
     def net_amount(self):
         return self.total_amount - self.expenses_total
+
+    def delete(self, *args, **kwargs):
+        sale_id = self.id
+        super().delete(*args, **kwargs)
+        from counterparties.models import DebtEntry
+        DebtEntry.delete_for_source('sale', sale_id)
+
+    def cancel(self, user):
+        if self.status == 'cancelled':
+            raise ValidationError('Продажа уже отменена.')
+
+        from warehouses.models import Stock, StockMovement
+
+        stock_written_off = self.unloaded_at is not None or self.status in {
+            'shipped', 'delivered', 'payment_pending', 'payment_rejected', 'completed'
+        }
+
+        with transaction.atomic():
+            if stock_written_off:
+                for item in self.items.select_related('product'):
+                    stock, _ = Stock.objects.get_or_create(
+                        product=item.product,
+                        warehouse=self.warehouse,
+                    )
+                    stock.quantity += item.quantity
+                    stock.save(update_fields=['quantity', 'updated_at'])
+
+                    StockMovement.objects.create(
+                        product=item.product,
+                        warehouse=self.warehouse,
+                        movement_type='in',
+                        quantity=item.quantity,
+                        reference_type='sale_cancel',
+                        reference_id=self.id,
+                        note=f'Отмена продажи {self.number}',
+                        created_by=user,
+                    )
+
+            for payment in list(self.payments.all()):
+                payment.delete()
+
+            for expense in list(self.expenses.all()):
+                expense.delete()
+
+            self.status = 'cancelled'
+            self.paid_amount = 0
+            self.delivery_status = 'pending'
+            self.unloaded_at = None
+            self.unloaded_by = None
+            self.delivered_at = None
+            self.delivery_checked_at = None
+            self.delivery_confirmed_by = None
+            self.payment_marked_at = None
+            self.payment_marked_by = None
+            self.payment_reviewed_at = None
+            self.payment_reviewed_by = None
+            self.payment_rejection_note = ''
+            self.save(update_fields=[
+                'status',
+                'paid_amount',
+                'delivery_status',
+                'unloaded_at',
+                'unloaded_by',
+                'delivered_at',
+                'delivery_checked_at',
+                'delivery_confirmed_by',
+                'payment_marked_at',
+                'payment_marked_by',
+                'payment_reviewed_at',
+                'payment_reviewed_by',
+                'payment_rejection_note',
+                'updated_at',
+            ])
 
 
 class SaleItem(models.Model):
@@ -217,6 +291,31 @@ class SaleItem(models.Model):
 
     def __str__(self):
         return f'{self.product.name} x {self.quantity}'
+
+
+class SaleItemPackage(models.Model):
+    """Selected package metadata for a sale item."""
+
+    sale_item = models.OneToOneField(
+        SaleItem,
+        on_delete=models.CASCADE,
+        related_name='package_selection',
+        verbose_name='Позиция продажи'
+    )
+    package = models.ForeignKey(
+        'products.ProductPackage',
+        on_delete=models.PROTECT,
+        related_name='sale_item_selections',
+        verbose_name='Упаковка'
+    )
+    package_quantity = models.DecimalField('Количество упаковок', max_digits=12, decimal_places=2)
+
+    class Meta:
+        verbose_name = 'Упаковка позиции продажи'
+        verbose_name_plural = 'Упаковки позиций продажи'
+
+    def __str__(self):
+        return f'{self.sale_item.product.name} - {self.package.name} x {self.package_quantity}'
 
 
 class SaleExpense(models.Model):

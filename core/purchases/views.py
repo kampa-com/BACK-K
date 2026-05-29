@@ -4,6 +4,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from django.utils import timezone
+from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
 from accounts.models import User
 from accounts.permissions import IsLogisticsStaff
@@ -15,6 +16,8 @@ from purchases.serializers import (
     PurchaseInvoiceSerializer,
     DeliveryStatusSerializer,
     AssignDriverSerializer,
+    build_supplier_driver_note,
+    update_supplier_driver_note,
 )
 
 
@@ -90,8 +93,16 @@ class PurchaseViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Список приемки доступен только складу'}, status=status.HTTP_403_FORBIDDEN)
 
         purchases = self.get_queryset().filter(status='arrived')
-        serializer = PurchaseListSerializer(purchases, many=True)
-        return Response(serializer.data)
+        purchases = apply_date_range(purchases, request, 'date')
+        supplier_id = request.query_params.get('supplier')
+        if supplier_id:
+            purchases = purchases.filter(supplier_id=supplier_id)
+        warehouse_id = request.query_params.get('warehouse')
+        if warehouse_id:
+            purchases = purchases.filter(warehouse_id=warehouse_id)
+        purchases = apply_search(purchases, request, ['number', 'supplier__name', 'note', 'warehouse_note'])
+        purchases = apply_ordering(purchases, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
+        return paginate_response(request, purchases, PurchaseListSerializer, context={'request': request})
 
     @action(detail=True, methods=['post'])
     def assign_driver(self, request, pk=None):
@@ -127,8 +138,13 @@ class PurchaseViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Список доставок доступен только водителю'}, status=status.HTTP_403_FORBIDDEN)
 
         purchases = self.get_queryset().filter(status__in=['assigned', 'in_transit'])
-        serializer = PurchaseListSerializer(purchases, many=True)
-        return Response(serializer.data)
+        purchases = apply_date_range(purchases, request, 'date')
+        status_value = request.query_params.get('status')
+        if status_value:
+            purchases = purchases.filter(status=status_value)
+        purchases = apply_search(purchases, request, ['number', 'supplier__name', 'note', 'warehouse_note'])
+        purchases = apply_ordering(purchases, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
+        return paginate_response(request, purchases, PurchaseListSerializer, context={'request': request})
 
     @action(detail=True, methods=['post'])
     def start_delivery(self, request, pk=None):
@@ -154,12 +170,100 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         return Response(PurchaseSerializer(purchase, context={'request': request}).data)
 
     @action(detail=True, methods=['post'])
-    def arrive(self, request, pk=None):
-        """Driver marks delivery as arrived to warehouse."""
+    def assign_driver(self, request, pk=None):
+        """Assign internal driver or supplier driver to confirmed purchase."""
+        if request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Назначать водителя может только менеджер'}, status=status.HTTP_403_FORBIDDEN)
+
         purchase = self.get_object()
-        if request.user.role != 'driver':
-            return Response({'detail': 'Отметить прибытие может только водитель'}, status=status.HTTP_403_FORBIDDEN)
-        if purchase.assigned_driver_id != request.user.id:
+        if purchase.status not in ['confirmed', 'assigned']:
+            return Response({'detail': 'Назначить водителя можно только для подтвержденной закупки'}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = AssignDriverSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        driver_id = serializer.validated_data.get('driver_id')
+        supplier_driver_name = serializer.validated_data.get('supplier_driver_name', '').strip()
+        supplier_driver_phone = serializer.validated_data.get('supplier_driver_phone', '').strip()
+        note = serializer.validated_data.get('note', '')
+
+        purchase.assigned_at = timezone.now()
+        purchase.status = 'assigned'
+
+        if driver_id:
+            driver = User.objects.filter(id=driver_id, role='driver', is_active=True).first()
+            if not driver:
+                return Response({'driver_id': 'Активный водитель не найден'}, status=status.HTTP_400_BAD_REQUEST)
+            purchase.assigned_driver = driver
+            purchase.driver_note = note
+        else:
+            purchase.assigned_driver = None
+            purchase.driver_note = build_supplier_driver_note(
+                name=supplier_driver_name,
+                phone=supplier_driver_phone,
+                note=note,
+            )
+
+        purchase.save(update_fields=['assigned_driver', 'assigned_at', 'status', 'driver_note'])
+        return Response(PurchaseSerializer(purchase, context={'request': request}).data)
+
+    @action(detail=False, methods=['get'])
+    def my_deliveries(self, request):
+        """Driver queue or manager delivery overview for purchases."""
+        if request.user.role != 'driver' and request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Список доставок доступен только водителю или менеджеру'}, status=status.HTTP_403_FORBIDDEN)
+
+        statuses = ['assigned', 'in_transit'] if request.user.role == 'driver' else ['assigned', 'in_transit', 'arrived']
+        purchases = self.get_queryset().filter(status__in=statuses)
+        purchases = apply_date_range(purchases, request, 'date')
+        status_value = request.query_params.get('status')
+        if status_value:
+            purchases = purchases.filter(status=status_value)
+        supplier_id = request.query_params.get('supplier')
+        if supplier_id:
+            purchases = purchases.filter(supplier_id=supplier_id)
+        warehouse_id = request.query_params.get('warehouse')
+        if warehouse_id:
+            purchases = purchases.filter(warehouse_id=warehouse_id)
+        delivery_type = request.query_params.get('delivery_type')
+        if delivery_type == 'internal':
+            purchases = purchases.filter(assigned_driver__isnull=False)
+        elif delivery_type == 'supplier':
+            purchases = purchases.filter(assigned_driver__isnull=True, driver_note__startswith='[supplier_driver]')
+        purchases = apply_search(purchases, request, ['number', 'supplier__name', 'note', 'warehouse_note', 'driver_note'])
+        purchases = apply_ordering(purchases, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
+        return paginate_response(request, purchases, PurchaseListSerializer, context={'request': request})
+
+    @action(detail=True, methods=['post'])
+    def start_delivery(self, request, pk=None):
+        """Driver or manager marks purchase delivery as started."""
+        purchase = self.get_object()
+        if request.user.role != 'driver' and request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Начать доставку может только водитель или менеджер'}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role == 'driver' and purchase.assigned_driver_id != request.user.id:
+            return Response({'detail': 'Эта доставка не назначена текущему водителю'}, status=status.HTTP_403_FORBIDDEN)
+        if purchase.status != 'assigned':
+            return Response({'detail': 'Начать можно только назначенную доставку'}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = DeliveryStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        purchase.status = 'in_transit'
+        purchase.delivery_started_at = timezone.now()
+        note = serializer.validated_data.get('note', '')
+        if note:
+            purchase.driver_note = update_supplier_driver_note(purchase.driver_note, note=note)
+        purchase.save(update_fields=['status', 'delivery_started_at', 'driver_note'])
+
+        return Response(PurchaseSerializer(purchase, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'])
+    def arrive(self, request, pk=None):
+        """Driver or manager marks purchase delivery as arrived."""
+        purchase = self.get_object()
+        if request.user.role != 'driver' and request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Отметить прибытие может только водитель или менеджер'}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role == 'driver' and purchase.assigned_driver_id != request.user.id:
             return Response({'detail': 'Эта доставка не назначена текущему водителю'}, status=status.HTTP_403_FORBIDDEN)
         if purchase.status != 'in_transit':
             return Response({'detail': 'Прибытие можно отметить только для доставки в пути'}, status=status.HTTP_400_BAD_REQUEST)
@@ -171,7 +275,30 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         purchase.arrived_at = timezone.now()
         note = serializer.validated_data.get('note', '')
         if note:
-            purchase.driver_note = note
+            purchase.driver_note = update_supplier_driver_note(purchase.driver_note, note=note)
+        purchase.save(update_fields=['status', 'arrived_at', 'driver_note'])
+
+        return Response(PurchaseSerializer(purchase, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'])
+    def arrive(self, request, pk=None):
+        """Driver or manager marks purchase delivery as arrived."""
+        purchase = self.get_object()
+        if request.user.role != 'driver' and request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Отметить прибытие может только водитель'}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role == 'driver' and purchase.assigned_driver_id != request.user.id:
+            return Response({'detail': 'Эта доставка не назначена текущему водителю'}, status=status.HTTP_403_FORBIDDEN)
+        if purchase.status != 'in_transit':
+            return Response({'detail': 'Прибытие можно отметить только для доставки в пути'}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = DeliveryStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        purchase.status = 'arrived'
+        purchase.arrived_at = timezone.now()
+        note = serializer.validated_data.get('note', '')
+        if note:
+            purchase.driver_note = update_supplier_driver_note(purchase.driver_note, note=note)
         purchase.save(update_fields=['status', 'arrived_at', 'driver_note'])
 
         return Response(PurchaseSerializer(purchase, context={'request': request}).data)
@@ -218,6 +345,14 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         from finance.serializers import PaymentListSerializer
 
         purchase = self.get_object()
-        payments = Payment.objects.filter(purchase=purchase).select_related('cashbox').order_by('-date', '-created_at')
-        serializer = PaymentListSerializer(payments, many=True)
-        return Response(serializer.data)
+        payments = Payment.objects.filter(purchase=purchase).select_related('cashbox')
+        payments = apply_date_range(payments, request, 'date')
+        direction = request.query_params.get('direction')
+        if direction:
+            payments = payments.filter(direction=direction)
+        method = request.query_params.get('method')
+        if method:
+            payments = payments.filter(method=method)
+        payments = apply_search(payments, request, ['note'])
+        payments = apply_ordering(payments, request, ['date', 'amount', 'created_at'], ['-date', '-created_at'])
+        return paginate_response(request, payments, PaymentListSerializer)

@@ -1,6 +1,9 @@
 from rest_framework import serializers
+
 from companies.utils import get_default_company
-from .models import Category, Product
+from warehouses.models import Stock
+
+from .models import Category, Product, ProductPackage
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -33,6 +36,22 @@ class CategoryListSerializer(serializers.ModelSerializer):
         fields = ('id', 'name', 'parent', 'parent_name', 'is_active')
 
 
+class ProductPackageSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProductPackage
+        fields = (
+            'id', 'name', 'code', 'barcode', 'units_count',
+            'purchase_price', 'selling_price', 'vip_price', 'regional_price',
+            'is_active'
+        )
+        read_only_fields = ('id',)
+
+    def validate_units_count(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('РљРѕР»РёС‡РµСЃС‚РІРѕ РµРґРёРЅРёС† РІ СѓРїР°РєРѕРІРєРµ РґРѕР»Р¶РЅРѕ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ РЅСѓР»СЏ.')
+        return value
+
+
 class ProductSerializer(serializers.ModelSerializer):
     """Serializer for Product model"""
     category_name = serializers.CharField(source='category.name', read_only=True)
@@ -41,6 +60,7 @@ class ProductSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
     margin = serializers.ReadOnlyField()
     unit_display = serializers.CharField(source='get_unit_display', read_only=True)
+    packages = ProductPackageSerializer(many=True, required=False)
 
     class Meta:
         model = Product
@@ -51,20 +71,53 @@ class ProductSerializer(serializers.ModelSerializer):
             'purchase_price', 'selling_price', 'vip_price', 'regional_price',
             'margin', 'min_stock',
             'image', 'is_active', 'created_at', 'updated_at',
-            'created_by', 'created_by_name'
+            'created_by', 'created_by_name', 'packages'
         )
         read_only_fields = ('id', 'created_at', 'updated_at', 'created_by', 'company')
 
     def validate(self, attrs):
         warehouse = attrs.get('warehouse', getattr(self.instance, 'warehouse', None))
         if not warehouse:
-            raise serializers.ValidationError({'warehouse': 'Для товара нужно выбрать склад.'})
+            raise serializers.ValidationError({'warehouse': 'Р”Р»СЏ С‚РѕРІР°СЂР° РЅСѓР¶РЅРѕ РІС‹Р±СЂР°С‚СЊ СЃРєР»Р°Рґ.'})
+
+        company = attrs.get('company')
+        if company is None and self.instance is not None:
+            company = self.instance.company
+        if company is None:
+            company = get_default_company()
+
+        if company and warehouse.company_id != company.id:
+            raise serializers.ValidationError({'warehouse': 'Склад должен принадлежать той же компании, что и товар.'})
         return attrs
 
     def create(self, validated_data):
+        packages_data = validated_data.pop('packages', [])
         validated_data['created_by'] = self.context['request'].user
         validated_data.setdefault('company', get_default_company())
-        return super().create(validated_data)
+        product = super().create(validated_data)
+        self._ensure_stock_row(product)
+        self._save_packages(product, packages_data)
+        return product
+
+    def update(self, instance, validated_data):
+        packages_data = validated_data.pop('packages', None)
+        product = super().update(instance, validated_data)
+        self._ensure_stock_row(product)
+        if packages_data is not None:
+            product.packages.all().delete()
+            self._save_packages(product, packages_data)
+        return product
+
+    def _save_packages(self, product, packages_data):
+        for package_data in packages_data:
+            ProductPackage.objects.create(product=product, **package_data)
+
+    def _ensure_stock_row(self, product):
+        if product.warehouse_id:
+            Stock.objects.get_or_create(
+                product=product,
+                warehouse=product.warehouse,
+            )
 
 
 class ProductListSerializer(serializers.ModelSerializer):
@@ -72,14 +125,46 @@ class ProductListSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source='category.name', read_only=True)
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     unit_display = serializers.CharField(source='get_unit_display', read_only=True)
+    packages = ProductPackageSerializer(many=True, read_only=True)
+    total_stock = serializers.SerializerMethodField()
+    reserved_stock = serializers.SerializerMethodField()
+    available_stock = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
         fields = (
             'id', 'name', 'sku', 'barcode', 'category_name', 'unit', 'unit_display',
             'warehouse', 'warehouse_name', 'purchase_price', 'selling_price',
-            'vip_price', 'regional_price', 'is_active'
+            'vip_price', 'regional_price', 'is_active', 'packages',
+            'total_stock', 'reserved_stock', 'available_stock'
         )
+
+    def _get_stock_totals(self, obj):
+        total_stock = getattr(obj, 'total_stock', None)
+        reserved_stock = getattr(obj, 'reserved_stock', None)
+        available_stock = getattr(obj, 'available_stock', None)
+
+        if total_stock is None or reserved_stock is None or available_stock is None:
+            from django.db.models import Sum
+
+            totals = obj.stocks.aggregate(
+                total_stock=Sum('quantity'),
+                reserved_stock=Sum('reserved'),
+            )
+            total_stock = totals['total_stock'] or 0
+            reserved_stock = totals['reserved_stock'] or 0
+            available_stock = total_stock - reserved_stock
+
+        return total_stock, reserved_stock, available_stock
+
+    def get_total_stock(self, obj):
+        return self._get_stock_totals(obj)[0]
+
+    def get_reserved_stock(self, obj):
+        return self._get_stock_totals(obj)[1]
+
+    def get_available_stock(self, obj):
+        return self._get_stock_totals(obj)[2]
 
 
 class ProductDetailSerializer(ProductSerializer):

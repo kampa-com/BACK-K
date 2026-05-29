@@ -3,11 +3,14 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
+from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
-from counterparties.models import Customer, Supplier
+from counterparties.models import Customer, DebtEntry, Supplier
 from counterparties.serializers import (
+    CustomerManualDebtSerializer,
     CustomerSerializer,
     CustomerListSerializer,
+    DebtEntrySerializer,
     SupplierSerializer,
     SupplierListSerializer,
 )
@@ -60,9 +63,53 @@ class CustomerViewSet(viewsets.ModelViewSet):
         from sales.serializers import SaleListSerializer
 
         customer = self.get_object()
-        sales = Sale.objects.filter(customer=customer).order_by('-date')[:20]
-        serializer = SaleListSerializer(sales, many=True)
-        return Response(serializer.data)
+        sales = Sale.objects.filter(customer=customer)
+        sales = apply_date_range(sales, request, 'date')
+        status_value = request.query_params.get('status')
+        if status_value:
+            sales = sales.filter(status=status_value)
+        delivery_status = request.query_params.get('delivery_status')
+        if delivery_status:
+            sales = sales.filter(delivery_status=delivery_status)
+        sales = apply_search(sales, request, ['number', 'note'])
+        sales = apply_ordering(sales, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
+        return paginate_response(request, sales, SaleListSerializer)
+
+    @action(detail=True, methods=['get'])
+    def debt_history(self, request, pk=None):
+        customer = self.get_object()
+        entries = customer.debt_entries.select_related('created_by')
+        entries = apply_date_range(entries, request, 'date')
+        source_type = request.query_params.get('source_type')
+        if source_type:
+            entries = entries.filter(source_type=source_type)
+        direction = request.query_params.get('direction')
+        if direction:
+            entries = entries.filter(direction=direction)
+        entries = apply_search(entries, request, ['note'])
+        entries = apply_ordering(entries, request, ['date', 'amount', 'created_at'], ['-date', '-created_at'])
+        return paginate_response(request, entries, DebtEntrySerializer, context={'request': request})
+
+    @action(detail=True, methods=['post'])
+    def add_manual_debt(self, request, pk=None):
+        if request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Добавлять долг вручную может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+
+        customer = self.get_object()
+        serializer = CustomerManualDebtSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        entry = DebtEntry.objects.create(
+            date=serializer.validated_data['date'],
+            company=customer.company,
+            customer=customer,
+            source_type='manual',
+            direction='increase',
+            amount=serializer.validated_data['amount'],
+            note=serializer.validated_data.get('note', ''),
+            created_by=request.user,
+        )
+        return Response(DebtEntrySerializer(entry, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
 
 class SupplierViewSet(viewsets.ModelViewSet):
@@ -90,6 +137,26 @@ class SupplierViewSet(viewsets.ModelViewSet):
         from purchases.serializers import PurchaseListSerializer
 
         supplier = self.get_object()
-        purchases = Purchase.objects.filter(supplier=supplier).order_by('-date')[:20]
-        serializer = PurchaseListSerializer(purchases, many=True)
-        return Response(serializer.data)
+        purchases = Purchase.objects.filter(supplier=supplier)
+        purchases = apply_date_range(purchases, request, 'date')
+        status_value = request.query_params.get('status')
+        if status_value:
+            purchases = purchases.filter(status=status_value)
+        purchases = apply_search(purchases, request, ['number', 'note', 'warehouse_note'])
+        purchases = apply_ordering(purchases, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
+        return paginate_response(request, purchases, PurchaseListSerializer)
+
+    @action(detail=True, methods=['get'])
+    def debt_history(self, request, pk=None):
+        supplier = self.get_object()
+        entries = supplier.debt_entries.select_related('created_by')
+        entries = apply_date_range(entries, request, 'date')
+        source_type = request.query_params.get('source_type')
+        if source_type:
+            entries = entries.filter(source_type=source_type)
+        direction = request.query_params.get('direction')
+        if direction:
+            entries = entries.filter(direction=direction)
+        entries = apply_search(entries, request, ['note'])
+        entries = apply_ordering(entries, request, ['date', 'amount', 'created_at'], ['-date', '-created_at'])
+        return paginate_response(request, entries, DebtEntrySerializer, context={'request': request})

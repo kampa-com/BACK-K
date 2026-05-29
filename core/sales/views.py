@@ -5,6 +5,8 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from django.core.exceptions import ValidationError
+from django.db.models import Q
+from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
 from sales.serializers import (
@@ -23,8 +25,9 @@ from accounts.permissions import IsLogisticsStaff, IsManagerOrAgent
 
 
 MANAGER_ROLES = {'super_admin', 'company_admin', 'manager'}
+SALE_CREATE_ROLES = MANAGER_ROLES | {'agent'}
 WAREHOUSE_ROLES = {'super_admin', 'company_admin', 'manager', 'warehouse_worker'}
-DELIVERY_ROLES = {'agent', 'driver'}
+DELIVERY_ROLES = {'agent'}
 
 
 class SaleViewSet(viewsets.ModelViewSet):
@@ -45,7 +48,7 @@ class SaleViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = [
         'company', 'customer', 'warehouse', 'delivery_responsible_type',
-        'assigned_agent', 'assigned_driver', 'status', 'delivery_status', 'on_credit'
+        'assigned_agent', 'status', 'delivery_status', 'on_credit'
     ]
     search_fields = ['number', 'customer__name', 'note']
     ordering_fields = ['date', 'created_at', 'total_amount']
@@ -60,17 +63,18 @@ class SaleViewSet(viewsets.ModelViewSet):
         queryset = Sale.objects.select_related(
             'customer', 'warehouse', 'company', 'created_by',
             'assigned_agent', 'assigned_driver', 'delivery_confirmed_by'
-        ).prefetch_related('items__product')
+        ).prefetch_related('items__product', 'items__package_selection__package')
         if self.request.user.role == 'agent':
-            return queryset.filter(delivery_responsible_type='agent', assigned_agent=self.request.user)
-        if self.request.user.role == 'driver':
-            return queryset.filter(delivery_responsible_type='driver', assigned_driver=self.request.user)
+            return queryset.filter(
+                Q(created_by=self.request.user) |
+                Q(delivery_responsible_type='agent', assigned_agent=self.request.user)
+            ).distinct()
         if self.request.user.role == 'warehouse_worker':
             return queryset.filter(status='confirmed')
         return queryset
 
     def create(self, request, *args, **kwargs):
-        if request.user.role not in MANAGER_ROLES:
+        if request.user.role not in SALE_CREATE_ROLES:
             return Response({'detail': 'Создавать продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
         return super().create(request, *args, **kwargs)
 
@@ -84,18 +88,52 @@ class SaleViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Изменять продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
         return super().partial_update(request, *args, **kwargs)
 
+    def create(self, request, *args, **kwargs):
+        if request.user.role not in SALE_CREATE_ROLES:
+            return Response({'detail': 'РЎРѕР·РґР°РІР°С‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        if request.user.role not in MANAGER_ROLES:
+            sale = self.get_object()
+            if request.user.role == 'agent' and sale.created_by_id == request.user.id and sale.status == 'draft':
+                return super().update(request, *args, **kwargs)
+            return Response({'detail': 'РР·РјРµРЅСЏС‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if request.user.role not in MANAGER_ROLES:
+            sale = self.get_object()
+            if request.user.role == 'agent' and sale.created_by_id == request.user.id and sale.status == 'draft':
+                return super().partial_update(request, *args, **kwargs)
+            return Response({'detail': 'РР·РјРµРЅСЏС‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if request.user.role not in MANAGER_ROLES:
+            sale = self.get_object()
+            if request.user.role == 'agent' and sale.created_by_id == request.user.id and sale.status == 'draft':
+                return super().destroy(request, *args, **kwargs)
+            return Response({'detail': 'РЈРґР°Р»СЏС‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
+
     @action(detail=False, methods=['get'])
     def my_deliveries(self, request):
-        """Agent or driver delivery queue."""
-        if request.user.role not in ['agent', 'driver'] and request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Список доставок доступен только агенту, водителю или менеджеру.'}, status=status.HTTP_403_FORBIDDEN)
+        """Agent or manager delivery queue."""
+        if request.user.role not in DELIVERY_ROLES and request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Список доставок доступен только агенту или менеджеру.'}, status=status.HTTP_403_FORBIDDEN)
         queryset = self.get_queryset()
         if request.user.role in DELIVERY_ROLES:
-            queryset = queryset.filter(status='shipped')
+            queryset = queryset.filter(status__in=['shipped', 'delivered', 'payment_pending', 'payment_rejected'])
         else:
             queryset = queryset.filter(status__in=['shipped', 'delivered', 'payment_pending'])
-        serializer = SaleListSerializer(queryset, many=True)
-        return Response(serializer.data)
+        queryset = apply_date_range(queryset, request, 'date')
+        delivery_status = request.query_params.get('delivery_status')
+        if delivery_status:
+            queryset = queryset.filter(delivery_status=delivery_status)
+        queryset = apply_search(queryset, request, ['number', 'customer__name', 'note'])
+        queryset = apply_ordering(queryset, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
+        return paginate_response(request, queryset, SaleListSerializer, context={'request': request})
 
     @action(detail=False, methods=['get'])
     def warehouse_queue(self, request):
@@ -103,8 +141,13 @@ class SaleViewSet(viewsets.ModelViewSet):
         if request.user.role not in WAREHOUSE_ROLES:
             return Response({'detail': 'Очередь выгрузки доступна только складу или менеджеру.'}, status=status.HTTP_403_FORBIDDEN)
         sales = self.get_queryset().filter(status='confirmed')
-        serializer = SaleListSerializer(sales, many=True)
-        return Response(serializer.data)
+        sales = apply_date_range(sales, request, 'date')
+        delivery_type = request.query_params.get('delivery_responsible_type')
+        if delivery_type:
+            sales = sales.filter(delivery_responsible_type=delivery_type)
+        sales = apply_search(sales, request, ['number', 'customer__name', 'note'])
+        sales = apply_ordering(sales, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
+        return paginate_response(request, sales, SaleListSerializer, context={'request': request})
 
     @action(detail=False, methods=['get'])
     def payment_review_queue(self, request):
@@ -112,21 +155,21 @@ class SaleViewSet(viewsets.ModelViewSet):
         if request.user.role not in MANAGER_ROLES:
             return Response({'detail': 'Очередь подтверждения оплаты доступна только администратору.'}, status=status.HTTP_403_FORBIDDEN)
         sales = self.get_queryset().filter(status='payment_pending')
-        serializer = SaleListSerializer(sales, many=True)
-        return Response(serializer.data)
+        sales = apply_date_range(sales, request, 'date')
+        sales = apply_search(sales, request, ['number', 'customer__name', 'note'])
+        sales = apply_ordering(sales, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
+        return paginate_response(request, sales, SaleListSerializer, context={'request': request})
 
     @action(detail=True, methods=['post'])
     def update_delivery_status(self, request, pk=None):
-        """Assigned agent or driver marks whether goods reached the customer."""
+        """Assigned agent or manager marks whether goods reached the customer."""
         sale = self.get_object()
         if sale.status != 'shipped':
             return Response({'detail': 'Статус доставки можно отметить только после выгрузки товара со склада.'}, status=status.HTTP_400_BAD_REQUEST)
         if request.user.role == 'agent' and sale.assigned_agent_id != request.user.id:
             return Response({'detail': 'Эта продажа не назначена текущему агенту.'}, status=status.HTTP_403_FORBIDDEN)
-        if request.user.role == 'driver' and sale.assigned_driver_id != request.user.id:
-            return Response({'detail': 'Эта продажа не назначена текущему водителю.'}, status=status.HTTP_403_FORBIDDEN)
-        if request.user.role not in ['agent', 'driver'] and request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Отмечать доставку может назначенный агент, водитель или менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role not in DELIVERY_ROLES and request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Отмечать доставку может назначенный агент или менеджер.'}, status=status.HTTP_403_FORBIDDEN)
 
         serializer = SaleDeliveryStatusSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -257,12 +300,10 @@ class SaleViewSet(viewsets.ModelViewSet):
     def mark_paid(self, request, pk=None):
         """Delivery responsible marks sale as paid and sends it to admin review."""
         sale = self.get_object()
-        if sale.status != 'delivered':
+        if sale.status not in {'delivered', 'payment_rejected'}:
             return Response({'detail': 'Отметить оплату можно только после доставки или самовывоза.'}, status=status.HTTP_400_BAD_REQUEST)
         if sale.delivery_responsible_type == 'agent' and request.user.role == 'agent' and sale.assigned_agent_id != request.user.id:
             return Response({'detail': 'Эта продажа не назначена текущему агенту.'}, status=status.HTTP_403_FORBIDDEN)
-        if sale.delivery_responsible_type == 'driver' and request.user.role == 'driver' and sale.assigned_driver_id != request.user.id:
-            return Response({'detail': 'Эта продажа не назначена текущему водителю.'}, status=status.HTTP_403_FORBIDDEN)
         if request.user.role not in DELIVERY_ROLES and request.user.role not in MANAGER_ROLES and request.user.role != 'warehouse_worker':
             return Response({'detail': 'Отметить оплату может ответственный за доставку, склад или менеджер.'}, status=status.HTTP_403_FORBIDDEN)
 
@@ -322,15 +363,13 @@ class SaleViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Отменять продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
 
         sale = self.get_object()
-
-        if sale.status == 'cancelled':
+        try:
+            sale.cancel(request.user)
+        except ValidationError as exc:
             return Response(
-                {'detail': 'Продажа уже отменена'},
+                {'detail': exc.message if hasattr(exc, 'message') else exc.messages},
                 status=status.HTTP_400_BAD_REQUEST
             )
-
-        sale.status = 'cancelled'
-        sale.save()
 
         return Response({'detail': 'Продажа отменена', 'status': sale.status})
 
@@ -341,17 +380,33 @@ class SaleViewSet(viewsets.ModelViewSet):
         from finance.serializers import PaymentListSerializer
 
         sale = self.get_object()
-        payments = Payment.objects.filter(sale=sale).select_related('cashbox').order_by('-date', '-created_at')
-        serializer = PaymentListSerializer(payments, many=True)
-        return Response(serializer.data)
+        payments = Payment.objects.filter(sale=sale).select_related('cashbox')
+        payments = apply_date_range(payments, request, 'date')
+        direction = request.query_params.get('direction')
+        if direction:
+            payments = payments.filter(direction=direction)
+        method = request.query_params.get('method')
+        if method:
+            payments = payments.filter(method=method)
+        payments = apply_search(payments, request, ['note'])
+        payments = apply_ordering(payments, request, ['date', 'amount', 'created_at'], ['-date', '-created_at'])
+        return paginate_response(request, payments, PaymentListSerializer)
 
     @action(detail=True, methods=['get'])
     def expenses(self, request, pk=None):
         """Get expenses for this sale."""
         sale = self.get_object()
-        expenses = sale.expenses.select_related('created_by').order_by('-date', '-created_at')
-        serializer = SaleExpenseSerializer(expenses, many=True)
-        return Response(serializer.data)
+        expenses = sale.expenses.select_related('created_by', 'cashbox')
+        expenses = apply_date_range(expenses, request, 'date')
+        category = request.query_params.get('category')
+        if category:
+            expenses = expenses.filter(category=category)
+        method = request.query_params.get('method')
+        if method:
+            expenses = expenses.filter(method=method)
+        expenses = apply_search(expenses, request, ['note'])
+        expenses = apply_ordering(expenses, request, ['date', 'amount', 'created_at'], ['-date', '-created_at'])
+        return paginate_response(request, expenses, SaleExpenseSerializer, context={'request': request})
 
 
 class SaleExpenseViewSet(viewsets.ModelViewSet):

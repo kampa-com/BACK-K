@@ -100,6 +100,8 @@ class Purchase(models.Model):
             else:
                 self.number = 'P-000001'
         super().save(*args, **kwargs)
+        from counterparties.models import DebtEntry
+        DebtEntry.sync_from_purchase(self)
 
     def calculate_total(self):
         total = self.items.aggregate(
@@ -151,6 +153,12 @@ class Purchase(models.Model):
     @property
     def balance(self):
         return self.total_amount - self.paid_amount
+
+    def delete(self, *args, **kwargs):
+        purchase_id = self.id
+        super().delete(*args, **kwargs)
+        from counterparties.models import DebtEntry
+        DebtEntry.delete_for_source('purchase', purchase_id)
 
 
 class PurchaseItem(models.Model):

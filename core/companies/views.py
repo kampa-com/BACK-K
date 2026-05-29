@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.shortcuts import get_object_or_404
+from utils.api import apply_ordering, apply_search, paginate_response
 
 from .models import Company, CompanyMember
 from .serializers import (
@@ -54,8 +55,12 @@ class CompanyViewSet(viewsets.ModelViewSet):
         """Get company members"""
         company = self.get_object()
         members = company.members.filter(is_active=True)
-        serializer = CompanyMemberSerializer(members, many=True)
-        return Response(serializer.data)
+        role = request.query_params.get('role')
+        if role:
+            members = members.filter(role=role)
+        members = apply_search(members, request, ['user__first_name', 'user__last_name', 'user__email'])
+        members = apply_ordering(members, request, ['created_at', 'role', 'user__first_name', 'user__email'], ['-created_at'])
+        return paginate_response(request, members, CompanyMemberSerializer)
 
     @action(detail=True, methods=['post'], permission_classes=[IsCompanyAdmin])
     def add_member(self, request, pk=None):

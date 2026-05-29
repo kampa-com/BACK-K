@@ -1,16 +1,22 @@
 from decimal import Decimal
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
+from django.http import HttpResponse
 from django.db.models import DecimalField, ExpressionWrapper, F, Sum
+from django.db.models import Q
 from django.utils import timezone
+from rest_framework.exceptions import NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from counterparties.models import Customer, Supplier
+from counterparties.models import Customer, DebtEntry, Supplier
 from finance.models import Cashbox, EmployeeSalary, Payment
 from products.models import Product
 from purchases.models import Purchase, PurchaseItem
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
+from utils.api import StandardResultsSetPagination, apply_search
 from utils.helpers import get_date_range
 from warehouses.models import Stock, Warehouse
 
@@ -45,6 +51,248 @@ def aggregate_money(queryset, field_name):
 def current_month_range():
     today = timezone.localdate()
     return today.replace(day=1), today
+
+
+def is_excel_export(request):
+    return (request.query_params.get('export') or '').strip().lower() in {'excel', 'xlsx'}
+
+
+def paginated_block(request, items, page_param='page', page_size_param='page_size', fallback_to_page=False):
+    class PaginationRequest:
+        def __init__(self, original_request):
+            self._original_request = original_request
+            params = original_request.query_params.copy()
+            if page_param != 'page':
+                custom_page = original_request.query_params.get(page_param)
+                if custom_page is not None:
+                    params['page'] = custom_page
+                elif not fallback_to_page:
+                    params.pop('page', None)
+            if page_size_param != 'page_size':
+                custom_page_size = original_request.query_params.get(page_size_param)
+                if custom_page_size is not None:
+                    params['page_size'] = custom_page_size
+                elif not fallback_to_page:
+                    params.pop('page_size', None)
+            self.query_params = params
+
+        def __getattr__(self, item):
+            return getattr(self._original_request, item)
+
+    pagination_request = PaginationRequest(request)
+    paginator = StandardResultsSetPagination()
+    try:
+        page = paginator.paginate_queryset(items, pagination_request)
+    except NotFound:
+        if fallback_to_page:
+            raise
+        paginator.page = None
+        return {
+            'count': len(items),
+            'next': None,
+            'previous': None,
+            'results': [],
+        }
+    if page is None:
+        return {
+            'count': len(items),
+            'next': None,
+            'previous': None,
+            'results': items,
+        }
+    response = paginator.get_paginated_response(page)
+    return response.data
+
+
+def build_excel_response(filename, sheets):
+    def xml_escape(value):
+        return (
+            str(value)
+            .replace('&', '&amp;')
+            .replace('<', '&lt;')
+            .replace('>', '&gt;')
+            .replace('"', '&quot;')
+            .replace("'", '&apos;')
+        )
+
+    def col_name(index):
+        result = ''
+        while index > 0:
+            index, remainder = divmod(index - 1, 26)
+            result = chr(65 + remainder) + result
+        return result
+
+    def worksheet_xml(rows):
+        if not rows:
+            rows = [{'No data': ''}]
+
+        headers = list(rows[0].keys())
+        lines = [
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
+            '<sheetData>',
+        ]
+
+        all_rows = [headers] + [[row.get(header, '') for header in headers] for row in rows]
+        for row_index, row in enumerate(all_rows, start=1):
+            lines.append(f'<row r="{row_index}">')
+            for col_index, value in enumerate(row, start=1):
+                cell_ref = f'{col_name(col_index)}{row_index}'
+                lines.append(
+                    f'<c r="{cell_ref}" t="inlineStr"><is><t>{xml_escape(value)}</t></is></c>'
+                )
+            lines.append('</row>')
+
+        lines.extend(['</sheetData>', '</worksheet>'])
+        return ''.join(lines)
+
+    normalized_sheets = []
+    for index, (title, rows) in enumerate(sheets, start=1):
+        normalized_sheets.append((index, (title[:31] or f'Sheet{index}'), list(rows or [])))
+
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets>'
+        + ''.join(
+            f'<sheet name="{xml_escape(title)}" sheetId="{index}" r:id="rId{index}"/>'
+            for index, title, _ in normalized_sheets
+        )
+        + '</sheets></workbook>'
+    )
+
+    workbook_rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + ''.join(
+            f'<Relationship Id="rId{index}" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{index}.xml"/>'
+            for index, _, _ in normalized_sheets
+        )
+        + '</Relationships>'
+    )
+
+    root_rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+
+    content_types_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        + ''.join(
+            f'<Override PartName="/xl/worksheets/sheet{index}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            for index, _, _ in normalized_sheets
+        )
+        + '</Types>'
+    )
+
+    buffer = BytesIO()
+    with ZipFile(buffer, 'w', ZIP_DEFLATED) as archive:
+        archive.writestr('[Content_Types].xml', content_types_xml)
+        archive.writestr('_rels/.rels', root_rels_xml)
+        archive.writestr('xl/workbook.xml', workbook_xml)
+        archive.writestr('xl/_rels/workbook.xml.rels', workbook_rels_xml)
+        for index, _, rows in normalized_sheets:
+            archive.writestr(f'xl/worksheets/sheet{index}.xml', worksheet_xml(rows))
+
+    output = HttpResponse(
+        buffer.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+    output['Content-Disposition'] = f'attachment; filename="{filename}"'
+    return output
+
+
+def filter_sales_queryset(request, queryset):
+    customer_id = request.query_params.get('customer')
+    warehouse_id = request.query_params.get('warehouse')
+    status_value = request.query_params.get('status')
+    delivery_status = request.query_params.get('delivery_status')
+    assigned_agent = request.query_params.get('assigned_agent')
+
+    if customer_id:
+        queryset = queryset.filter(customer_id=customer_id)
+    if warehouse_id:
+        queryset = queryset.filter(warehouse_id=warehouse_id)
+    if status_value:
+        queryset = queryset.filter(status=status_value)
+    if delivery_status:
+        queryset = queryset.filter(delivery_status=delivery_status)
+    if assigned_agent:
+        queryset = queryset.filter(assigned_agent_id=assigned_agent)
+    return apply_search(queryset, request, ['number', 'customer__name', 'note'])
+
+
+def filter_purchases_queryset(request, queryset):
+    supplier_id = request.query_params.get('supplier')
+    warehouse_id = request.query_params.get('warehouse')
+    status_value = request.query_params.get('status')
+
+    if supplier_id:
+        queryset = queryset.filter(supplier_id=supplier_id)
+    if warehouse_id:
+        queryset = queryset.filter(warehouse_id=warehouse_id)
+    if status_value:
+        queryset = queryset.filter(status=status_value)
+    return apply_search(queryset, request, ['number', 'supplier__name', 'note', 'warehouse_note'])
+
+
+def filter_stocks_queryset(request, queryset):
+    warehouse_id = request.query_params.get('warehouse')
+    product_id = request.query_params.get('product')
+    low_stock_only = (request.query_params.get('low_stock_only') or '').strip().lower() in {'1', 'true', 'yes'}
+
+    if warehouse_id:
+        queryset = queryset.filter(warehouse_id=warehouse_id)
+    if product_id:
+        queryset = queryset.filter(product_id=product_id)
+    queryset = apply_search(queryset, request, ['product__name', 'product__sku', 'warehouse__name'])
+    if low_stock_only:
+        queryset = [
+            stock for stock in queryset
+            if stock.quantity < stock.product.min_stock
+        ]
+    return queryset
+
+
+def filter_profit_rows(request, rows):
+    product_id = request.query_params.get('product')
+    search = (request.query_params.get('search') or '').strip().lower()
+
+    if product_id:
+        rows = rows.filter(product_id=product_id)
+    if search:
+        rows = rows.filter(product__name__icontains=search)
+    return rows
+
+
+def filter_debt_entries_queryset(request, queryset):
+    source_type = request.query_params.get('source_type')
+    direction = request.query_params.get('direction')
+    customer_id = request.query_params.get('customer')
+    supplier_id = request.query_params.get('supplier')
+
+    if source_type:
+        queryset = queryset.filter(source_type=source_type)
+    if direction:
+        queryset = queryset.filter(direction=direction)
+    if customer_id:
+        queryset = queryset.filter(customer_id=customer_id)
+    if supplier_id:
+        queryset = queryset.filter(supplier_id=supplier_id)
+    return apply_search(queryset, request, ['note', 'customer__name', 'supplier__name'])
 
 
 def low_stock_count():
@@ -220,26 +468,14 @@ class DashboardView(APIView):
         }
 
     def get_driver_dashboard(self, user):
-        sale_deliveries = Sale.objects.filter(delivery_responsible_type='driver', assigned_driver=user)
         purchase_deliveries = Purchase.objects.filter(assigned_driver=user)
 
         return {
-            'sale_deliveries': {
-                'shipped_count': sale_deliveries.filter(status='shipped').count(),
-                'delivered_count': sale_deliveries.filter(status='delivered').count(),
-                'payment_pending_count': sale_deliveries.filter(status='payment_pending').count(),
-                'not_delivered_count': sale_deliveries.filter(delivery_status='not_delivered').count(),
-            },
             'purchase_deliveries': {
                 'assigned_count': purchase_deliveries.filter(status='assigned').count(),
                 'in_transit_count': purchase_deliveries.filter(status='in_transit').count(),
             },
             'quick_links': [
-                {
-                    'title': 'Доставки продаж',
-                    'count': sale_deliveries.filter(status='shipped').count(),
-                    'url': '/api/v1/sales/my_deliveries/',
-                },
                 {
                     'title': 'Доставки закупок',
                     'count': purchase_deliveries.filter(status__in=['assigned', 'in_transit']).count(),
@@ -267,8 +503,14 @@ class DashboardReportView(APIView):
     def get(self, request):
         start_date, end_date = parse_report_dates(request)
 
-        sales = Sale.objects.filter(date__range=(start_date, end_date))
-        purchases = Purchase.objects.filter(date__range=(start_date, end_date))
+        sales = filter_sales_queryset(
+            request,
+            Sale.objects.filter(date__range=(start_date, end_date))
+        )
+        purchases = filter_purchases_queryset(
+            request,
+            Purchase.objects.filter(date__range=(start_date, end_date))
+        )
         payments = Payment.objects.filter(date__range=(start_date, end_date))
 
         sale_revenue = aggregate_money(sales, 'total_amount')
@@ -341,6 +583,17 @@ class DashboardReportView(APIView):
             for purchase in purchases.select_related('supplier').order_by('-date', '-created_at')[:5]
         ]
 
+        low_stock_rows = low_stock[:]
+        recent_sales_rows = recent_sales
+        recent_purchases_rows = recent_purchases
+
+        if is_excel_export(request):
+            return build_excel_response('dashboard_report.xlsx', [
+                ('Low Stock', low_stock_rows),
+                ('Recent Sales', recent_sales_rows),
+                ('Recent Purchases', recent_purchases_rows),
+            ])
+
         return Response({
             'start_date': str(start_date),
             'end_date': str(end_date),
@@ -358,9 +611,9 @@ class DashboardReportView(APIView):
                 'suppliers_count': Supplier.objects.count(),
                 'low_stock_count': len(low_stock),
             },
-            'low_stock': low_stock[:10],
-            'recent_sales': recent_sales,
-            'recent_purchases': recent_purchases,
+            'low_stock': paginated_block(request, low_stock_rows, page_param='low_stock_page', page_size_param='low_stock_page_size'),
+            'recent_sales': paginated_block(request, recent_sales_rows, page_param='recent_sales_page', page_size_param='recent_sales_page_size'),
+            'recent_purchases': paginated_block(request, recent_purchases_rows, page_param='recent_purchases_page', page_size_param='recent_purchases_page_size'),
         })
 
 
@@ -369,10 +622,22 @@ class SalesReportView(APIView):
 
     def get(self, request):
         start_date, end_date = parse_report_dates(request)
-        sales = Sale.objects.filter(date__range=(start_date, end_date)).select_related('customer', 'warehouse')
+        sales = filter_sales_queryset(
+            request,
+            Sale.objects.filter(date__range=(start_date, end_date)).select_related('customer', 'warehouse')
+        )
 
+        top_products = SaleItem.objects.filter(sale__date__range=(start_date, end_date))
+        if request.query_params.get('warehouse'):
+            top_products = top_products.filter(sale__warehouse_id=request.query_params.get('warehouse'))
+        if request.query_params.get('customer'):
+            top_products = top_products.filter(sale__customer_id=request.query_params.get('customer'))
+        if request.query_params.get('status'):
+            top_products = top_products.filter(sale__status=request.query_params.get('status'))
+        if request.query_params.get('search'):
+            top_products = top_products.filter(product__name__icontains=request.query_params.get('search'))
         top_products = (
-            SaleItem.objects.filter(sale__date__range=(start_date, end_date))
+            top_products
             .values('product_id', 'product__name')
             .annotate(
                 quantity_sold=Sum('quantity'),
@@ -396,6 +661,22 @@ class SalesReportView(APIView):
             for sale in sales.order_by('-date', '-created_at')
         ]
 
+        top_products_rows = [
+            {
+                'product_id': row['product_id'],
+                'product_name': row['product__name'],
+                'quantity_sold': serialize_decimal(row['quantity_sold']),
+                'revenue': serialize_decimal(row['revenue']),
+            }
+            for row in top_products
+        ]
+
+        if is_excel_export(request):
+            return build_excel_response('sales_report.xlsx', [
+                ('Documents', documents),
+                ('Top Products', top_products_rows),
+            ])
+
         return Response({
             'start_date': str(start_date),
             'end_date': str(end_date),
@@ -405,16 +686,8 @@ class SalesReportView(APIView):
                 'paid_amount': serialize_decimal(aggregate_money(sales, 'paid_amount')),
                 'balance': serialize_decimal(sum((sale.balance for sale in sales), Decimal('0.00'))),
             },
-            'top_products': [
-                {
-                    'product_id': row['product_id'],
-                    'product_name': row['product__name'],
-                    'quantity_sold': serialize_decimal(row['quantity_sold']),
-                    'revenue': serialize_decimal(row['revenue']),
-                }
-                for row in top_products
-            ],
-            'documents': documents,
+            'top_products': paginated_block(request, top_products_rows, page_param='top_products_page', page_size_param='top_products_page_size'),
+            'documents': paginated_block(request, documents, fallback_to_page=True),
         })
 
 
@@ -423,10 +696,22 @@ class PurchasesReportView(APIView):
 
     def get(self, request):
         start_date, end_date = parse_report_dates(request)
-        purchases = Purchase.objects.filter(date__range=(start_date, end_date)).select_related('supplier', 'warehouse')
+        purchases = filter_purchases_queryset(
+            request,
+            Purchase.objects.filter(date__range=(start_date, end_date)).select_related('supplier', 'warehouse')
+        )
 
+        top_products = PurchaseItem.objects.filter(purchase__date__range=(start_date, end_date))
+        if request.query_params.get('warehouse'):
+            top_products = top_products.filter(purchase__warehouse_id=request.query_params.get('warehouse'))
+        if request.query_params.get('supplier'):
+            top_products = top_products.filter(purchase__supplier_id=request.query_params.get('supplier'))
+        if request.query_params.get('status'):
+            top_products = top_products.filter(purchase__status=request.query_params.get('status'))
+        if request.query_params.get('search'):
+            top_products = top_products.filter(product__name__icontains=request.query_params.get('search'))
         top_products = (
-            PurchaseItem.objects.filter(purchase__date__range=(start_date, end_date))
+            top_products
             .values('product_id', 'product__name')
             .annotate(
                 quantity_purchased=Sum('quantity'),
@@ -450,6 +735,22 @@ class PurchasesReportView(APIView):
             for purchase in purchases.order_by('-date', '-created_at')
         ]
 
+        top_products_rows = [
+            {
+                'product_id': row['product_id'],
+                'product_name': row['product__name'],
+                'quantity_purchased': serialize_decimal(row['quantity_purchased']),
+                'total_cost': serialize_decimal(row['total_cost']),
+            }
+            for row in top_products
+        ]
+
+        if is_excel_export(request):
+            return build_excel_response('purchases_report.xlsx', [
+                ('Documents', documents),
+                ('Top Products', top_products_rows),
+            ])
+
         return Response({
             'start_date': str(start_date),
             'end_date': str(end_date),
@@ -459,16 +760,8 @@ class PurchasesReportView(APIView):
                 'paid_amount': serialize_decimal(aggregate_money(purchases, 'paid_amount')),
                 'balance': serialize_decimal(sum((purchase.balance for purchase in purchases), Decimal('0.00'))),
             },
-            'top_products': [
-                {
-                    'product_id': row['product_id'],
-                    'product_name': row['product__name'],
-                    'quantity_purchased': serialize_decimal(row['quantity_purchased']),
-                    'total_cost': serialize_decimal(row['total_cost']),
-                }
-                for row in top_products
-            ],
-            'documents': documents,
+            'top_products': paginated_block(request, top_products_rows, page_param='top_products_page', page_size_param='top_products_page_size'),
+            'documents': paginated_block(request, documents, fallback_to_page=True),
         })
 
 
@@ -477,6 +770,7 @@ class StockReportView(APIView):
 
     def get(self, request):
         stocks = Stock.objects.select_related('product', 'warehouse').order_by('product__name', 'warehouse__name')
+        stocks = filter_stocks_queryset(request, stocks)
 
         items = []
         total_quantity = Decimal('0.00')
@@ -515,6 +809,12 @@ class StockReportView(APIView):
                     'min_stock': serialize_decimal(product.min_stock),
                 })
 
+        if is_excel_export(request):
+            return build_excel_response('stock_report.xlsx', [
+                ('Stock', items),
+                ('Low Stock', low_stock),
+            ])
+
         return Response({
             'summary': {
                 'positions_count': len(items),
@@ -522,8 +822,8 @@ class StockReportView(APIView):
                 'total_value_cost': serialize_decimal(total_value),
                 'low_stock_count': len(low_stock),
             },
-            'low_stock': low_stock,
-            'items': items,
+            'low_stock': paginated_block(request, low_stock, page_param='low_stock_page', page_size_param='low_stock_page_size'),
+            'items': paginated_block(request, items, fallback_to_page=True),
         })
 
 
@@ -543,6 +843,11 @@ class ProfitReportView(APIView):
             )
             .order_by('-revenue')
         )
+        if request.query_params.get('warehouse'):
+            rows = rows.filter(sale__warehouse_id=request.query_params.get('warehouse'))
+        if request.query_params.get('customer'):
+            rows = rows.filter(sale__customer_id=request.query_params.get('customer'))
+        rows = filter_profit_rows(request, rows)
 
         items = []
         total_revenue = Decimal('0.00')
@@ -561,6 +866,11 @@ class ProfitReportView(APIView):
                 'profit': serialize_decimal(profit),
             })
 
+        if is_excel_export(request):
+            return build_excel_response('profit_report.xlsx', [
+                ('Profit', items),
+            ])
+
         return Response({
             'start_date': str(start_date),
             'end_date': str(end_date),
@@ -569,7 +879,7 @@ class ProfitReportView(APIView):
                 'cost': serialize_decimal(total_cost),
                 'profit': serialize_decimal(total_revenue - total_cost),
             },
-            'items': items,
+            'items': paginated_block(request, items, fallback_to_page=True),
         })
 
 
@@ -577,39 +887,72 @@ class DebtsReportView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        receivables_qs = Sale.objects.filter(total_amount__gt=F('paid_amount')).select_related('customer')
-        payables_qs = Purchase.objects.filter(total_amount__gt=F('paid_amount')).select_related('supplier')
+        receivables_qs = Customer.objects.filter(balance__gt=0).order_by('name')
+        payables_qs = Supplier.objects.filter(balance__gt=0).order_by('name')
+        customer_search = (request.query_params.get('receivables_search') or request.query_params.get('search') or '').strip()
+        supplier_search = (request.query_params.get('payables_search') or request.query_params.get('search') or '').strip()
+
+        if customer_search:
+            receivables_qs = receivables_qs.filter(
+                Q(name__icontains=customer_search) |
+                Q(phone__icontains=customer_search) |
+                Q(email__icontains=customer_search)
+            )
+        if supplier_search:
+            payables_qs = payables_qs.filter(
+                Q(name__icontains=supplier_search) |
+                Q(phone__icontains=supplier_search) |
+                Q(email__icontains=supplier_search)
+            )
 
         receivables = [
             {
-                'sale_id': sale.id,
-                'number': sale.number,
-                'date': str(sale.date),
-                'customer_id': sale.customer_id,
-                'customer_name': sale.customer.name,
-                'total_amount': serialize_decimal(sale.total_amount),
-                'paid_amount': serialize_decimal(sale.paid_amount),
-                'balance': serialize_decimal(sale.balance),
+                'customer_id': customer.id,
+                'customer_name': customer.name,
+                'phone': customer.phone,
+                'balance': serialize_decimal(customer.balance),
             }
-            for sale in receivables_qs.order_by('-date', '-created_at')
+            for customer in receivables_qs
         ]
 
         payables = [
             {
-                'purchase_id': purchase.id,
-                'number': purchase.number,
-                'date': str(purchase.date),
-                'supplier_id': purchase.supplier_id,
-                'supplier_name': purchase.supplier.name,
-                'total_amount': serialize_decimal(purchase.total_amount),
-                'paid_amount': serialize_decimal(purchase.paid_amount),
-                'balance': serialize_decimal(purchase.balance),
+                'supplier_id': supplier.id,
+                'supplier_name': supplier.name,
+                'phone': supplier.phone,
+                'balance': serialize_decimal(supplier.balance),
             }
-            for purchase in payables_qs.order_by('-date', '-created_at')
+            for supplier in payables_qs
         ]
 
-        total_receivables = sum((sale.balance for sale in receivables_qs), Decimal('0.00'))
-        total_payables = sum((purchase.balance for purchase in payables_qs), Decimal('0.00'))
+        recent_entries = filter_debt_entries_queryset(
+            request,
+            DebtEntry.objects.select_related('customer', 'supplier').order_by('-date', '-created_at')
+        )[:200]
+        total_receivables = sum((customer.balance for customer in receivables_qs), Decimal('0.00'))
+        total_payables = sum((supplier.balance for supplier in payables_qs), Decimal('0.00'))
+
+        recent_entries_rows = [
+            {
+                'id': entry.id,
+                'date': str(entry.date),
+                'counterparty_type': 'customer' if entry.customer_id else 'supplier',
+                'counterparty_id': entry.customer_id or entry.supplier_id,
+                'counterparty_name': entry.customer.name if entry.customer_id else entry.supplier.name,
+                'source_type': entry.source_type,
+                'direction': entry.direction,
+                'amount': serialize_decimal(entry.amount),
+                'note': entry.note,
+            }
+            for entry in recent_entries
+        ]
+
+        if is_excel_export(request):
+            return build_excel_response('debts_report.xlsx', [
+                ('Receivables', receivables),
+                ('Payables', payables),
+                ('Recent Entries', recent_entries_rows),
+            ])
 
         return Response({
             'summary': {
@@ -619,6 +962,7 @@ class DebtsReportView(APIView):
                 'receivables_count': len(receivables),
                 'payables_count': len(payables),
             },
-            'receivables': receivables,
-            'payables': payables,
+            'receivables': paginated_block(request, receivables, page_param='receivables_page', page_size_param='receivables_page_size'),
+            'payables': paginated_block(request, payables, page_param='payables_page', page_size_param='payables_page_size'),
+            'recent_entries': paginated_block(request, recent_entries_rows, page_param='recent_entries_page', page_size_param='recent_entries_page_size'),
         })
