@@ -16,6 +16,15 @@ services:
       timeout: 5s
       retries: 5
 
+  adminer:
+    image: adminer:4
+    restart: unless-stopped
+    expose:
+      - "8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
   web:
     build:
       context: .
@@ -48,6 +57,7 @@ services:
       - "443:443"
     volumes:
       - ./deploy/nginx:/etc/nginx/conf.d
+      - ./deploy/nginx/adminer.htpasswd:/etc/nginx/adminer.htpasswd:ro
       - static_data:/app/staticfiles
       - media_data:/app/media
       - certbot_www:/var/www/certbot

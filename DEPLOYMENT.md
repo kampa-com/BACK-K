@@ -41,6 +41,41 @@ python manage.py migrate --noinput
 python manage.py collectstatic --noinput
 ```
 
+Adminer will be available behind Nginx at:
+
+```text
+https://kampaoptom.kg/adminer/
+```
+
+Default HTTP Basic Auth credentials:
+
+```text
+Username: adminer
+Password: change-me-adminer-password
+```
+
+Change this before production by editing:
+
+```text
+deploy/nginx/adminer.htpasswd
+```
+
+Current file format:
+
+```text
+username:{SHA}base64_of_sha1_password
+```
+
+Default PostgreSQL connection values inside Adminer:
+
+```text
+System: PostgreSQL
+Server: db
+Username: value of POSTGRES_USER
+Password: value of POSTGRES_PASSWORD
+Database: value of POSTGRES_DB
+```
+
 ## 3. Create Admin User
 
 ```bash
@@ -73,6 +108,8 @@ Use `down -v` carefully because it deletes PostgreSQL data.
 `web` runs Django with Gunicorn on port `${APP_PORT:-8000}`.
 
 `db` runs PostgreSQL 16 with a persistent `postgres_data` volume.
+
+`adminer` provides a lightweight web UI for PostgreSQL and is exposed only through Nginx at `/adminer/` with Basic Auth.
 
 Static, media, and logs are persisted in Docker volumes:
 
