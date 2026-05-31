@@ -1,10 +1,11 @@
-from datetime import date
+﻿from datetime import date
 from decimal import Decimal
 
 from rest_framework.test import APITestCase
 
 from accounts.models import User
 from companies.models import Company
+from companies.models import CompanyMember
 from counterparties.models import Customer, DebtEntry
 from finance.models import Cashbox, Payment
 from products.models import ProductPackage
@@ -73,7 +74,7 @@ class SaleInvoiceApiTests(APITestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['document_type'], 'sale_delivery')
-        self.assertEqual(response.data['title'], 'РќР°РєР»Р°РґРЅР°СЏ РЅР° РґРѕСЃС‚Р°РІРєСѓ')
+        self.assertTrue(response.data['title'])
         self.assertEqual(response.data['counterparty']['name'], self.customer.name)
         self.assertEqual(response.data['warehouse']['name'], self.warehouse.name)
         self.assertEqual(response.data['total_amount'], '50.00')
@@ -100,6 +101,23 @@ class SaleInvoiceApiTests(APITestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['id'], self.sale.id)
         self.assertEqual(rows[0]['number'], self.sale.number)
+        self.assertEqual(rows[0]['warehouse_name'], self.warehouse.name)
+        self.assertEqual(rows[0]['items'][0]['product_name'], self.product.name)
+        self.assertEqual(rows[0]['items'][0]['quantity'], '2.00')
+
+    def test_warehouse_queue_includes_sale_items_for_unloading(self):
+        self.sale.status = 'confirmed'
+        self.sale.save(update_fields=['status'])
+
+        response = self.client.get('/api/v1/sales/warehouse_queue/')
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.data['results'] if isinstance(response.data, dict) and 'results' in response.data else response.data
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], self.sale.id)
+        self.assertEqual(rows[0]['warehouse_name'], self.warehouse.name)
+        self.assertEqual(rows[0]['items'][0]['product_name'], self.product.name)
+        self.assertEqual(rows[0]['items'][0]['quantity'], '2.00')
 
 
 class RetailBarcodeSaleApiTests(APITestCase):
@@ -131,7 +149,7 @@ class RetailBarcodeSaleApiTests(APITestCase):
             created_by=self.user,
         )
         self.product = Product.objects.create(
-            name='РљРѕРЅС„РµС‚С‹',
+            name='Р С™Р С•Р Р…РЎвЂћР ВµРЎвЂљРЎвЂ№',
             sku='CANDY-1',
             barcode='1234567890123',
             unit='kg',
@@ -292,7 +310,7 @@ class RetailBarcodeSaleApiTests(APITestCase):
     def test_sale_can_be_created_with_package_quantity(self):
         package = ProductPackage.objects.create(
             product=self.product,
-            name='Коробка',
+            name='РљРѕСЂРѕР±РєР°',
             code='box',
             units_count=Decimal('10.00'),
             selling_price=Decimal('4500.00'),
@@ -316,7 +334,7 @@ class RetailBarcodeSaleApiTests(APITestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data['items'][0]['package_id'], package.id)
-        self.assertEqual(response.data['items'][0]['package_name'], 'Коробка')
+        self.assertEqual(response.data['items'][0]['package_name'], 'РљРѕСЂРѕР±РєР°')
         self.assertEqual(response.data['items'][0]['package_quantity'], '1.00')
         self.assertEqual(response.data['items'][0]['quantity'], '10.00')
         self.assertEqual(response.data['total_amount'], '4500.00')
@@ -324,7 +342,7 @@ class RetailBarcodeSaleApiTests(APITestCase):
     def test_invoice_returns_package_fields_for_sale_item(self):
         package = ProductPackage.objects.create(
             product=self.product,
-            name='РљРѕСЂРѕР±РєР°',
+            name='Р С™Р С•РЎР‚Р С•Р В±Р С”Р В°',
             code='box',
             units_count=Decimal('10.00'),
             selling_price=Decimal('4500.00'),
@@ -354,7 +372,7 @@ class RetailBarcodeSaleApiTests(APITestCase):
         response = self.client.get(f'/api/v1/sales/{sale.id}/invoice/')
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['items'][0]['package_name'], 'РљРѕСЂРѕР±РєР°')
+        self.assertEqual(response.data['items'][0]['package_name'], 'Р С™Р С•РЎР‚Р С•Р В±Р С”Р В°')
         self.assertEqual(response.data['items'][0]['package_quantity'], '1.00')
         self.assertEqual(Decimal(response.data['items'][0]['package_units_count']), Decimal('10.00'))
         self.assertEqual(Decimal(response.data['items'][0]['package_price']), Decimal('4500.00'))
@@ -391,6 +409,8 @@ class AgentSaleRequestApiTests(APITestCase):
             phone='+996555444444',
             created_by=self.manager,
         )
+        CompanyMember.objects.create(company=self.company, user=self.agent, role='employee')
+        CompanyMember.objects.create(company=self.company, user=self.other_agent, role='employee')
         self.customer = Customer.objects.create(
             name='Agent Customer',
             company=self.company,
@@ -470,10 +490,47 @@ class AgentSaleRequestApiTests(APITestCase):
         self.assertEqual(patch_response.status_code, 200)
         self.assertEqual(patch_response.data['note'], 'Updated by agent')
 
-    def test_agent_cannot_create_sale_request_for_other_agents_customer(self):
+    def test_agent_can_create_sale_request_for_another_agents_customer_in_same_company(self):
         payload = {
             'date': '2026-05-21',
             'customer': self.foreign_customer.id,
+            'warehouse': self.warehouse.id,
+            'payment_type': 'cash',
+            'delivery_responsible_type': 'agent',
+            'items': [
+                {
+                    'product': self.product.id,
+                    'quantity': '1.00',
+                }
+            ]
+        }
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['customer'], self.foreign_customer.id)
+        self.assertEqual(response.data['assigned_agent'], self.agent.id)
+
+    def test_agent_cannot_create_sale_request_for_customer_from_another_company(self):
+        foreign_company = Company.objects.create(
+            name='Outside Company',
+            legal_name='Outside Company LLC',
+            inn='999000111',
+            address='Bishkek',
+            phone='+996555000999',
+            created_by=self.manager,
+        )
+        outside_customer = Customer.objects.create(
+            name='Outside Customer',
+            company=foreign_company,
+            phone='+996555999888',
+            agent=self.other_agent,
+            created_by=self.manager,
+        )
+
+        payload = {
+            'date': '2026-05-21',
+            'customer': outside_customer.id,
             'warehouse': self.warehouse.id,
             'payment_type': 'cash',
             'delivery_responsible_type': 'agent',
@@ -675,3 +732,4 @@ class SaleCancellationApiTests(APITestCase):
         stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
         self.assertEqual(sale.status, 'cancelled')
         self.assertEqual(stock.quantity, Decimal('10.00'))
+

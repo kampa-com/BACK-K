@@ -2,20 +2,24 @@ from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from django.core.exceptions import ValidationError
 from django_filters.rest_framework import DjangoFilterBackend
 from django.utils import timezone
 from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
 from accounts.models import User
 from accounts.permissions import IsLogisticsStaff
-from purchases.models import Purchase, PurchaseItem
+from purchases.models import Purchase, PurchaseItem, SupplierReturn
 from purchases.serializers import (
     PurchaseSerializer,
     PurchaseListSerializer,
     PurchaseItemSerializer,
     PurchaseInvoiceSerializer,
     DeliveryStatusSerializer,
+    PurchaseReceiveSerializer,
     AssignDriverSerializer,
+    SupplierReturnSerializer,
+    SupplierReturnListSerializer,
     build_supplier_driver_note,
     update_supplier_driver_note,
 )
@@ -315,11 +319,15 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         if purchase.status != 'arrived':
             return Response({'detail': 'Принять на склад можно только подтвержденную закупку'}, status=status.HTTP_400_BAD_REQUEST)
 
-        serializer = DeliveryStatusSerializer(data=request.data)
+        serializer = PurchaseReceiveSerializer(data=request.data, context={'purchase': purchase})
         serializer.is_valid(raise_exception=True)
-        purchase.receive_to_stock(request.user, serializer.validated_data.get('note', ''))
-
-        return Response({'detail': 'Товар принят на склад', 'status': purchase.status})
+        purchase.receive_to_stock(
+            request.user,
+            serializer.validated_data.get('note', ''),
+            serializer.validated_data.get('accepted_quantities', {}),
+        )
+        purchase.refresh_from_db()
+        return Response(PurchaseSerializer(purchase, context={'request': request}).data)
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
@@ -356,3 +364,72 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         payments = apply_search(payments, request, ['note'])
         payments = apply_ordering(payments, request, ['date', 'amount', 'created_at'], ['-date', '-created_at'])
         return paginate_response(request, payments, PaymentListSerializer)
+
+
+class SupplierReturnViewSet(viewsets.ModelViewSet):
+    """Return existing warehouse stock back to supplier."""
+
+    queryset = SupplierReturn.objects.all()
+    permission_classes = [IsAuthenticated, IsLogisticsStaff]
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ['company', 'supplier', 'warehouse', 'status']
+    search_fields = ['number', 'supplier__name', 'note']
+    ordering_fields = ['date', 'created_at', 'total_amount', 'confirmed_at']
+    ordering = ['-date', '-created_at']
+
+    def get_serializer_class(self):
+        if self.action == 'list':
+            return SupplierReturnListSerializer
+        return SupplierReturnSerializer
+
+    def get_queryset(self):
+        return SupplierReturn.objects.select_related(
+            'supplier', 'warehouse', 'company', 'created_by', 'confirmed_by'
+        ).prefetch_related('items__product')
+
+    def create(self, request, *args, **kwargs):
+        if request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Создавать возврат поставщику может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        if request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Изменять возврат поставщику может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Изменять возврат поставщику может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().partial_update(request, *args, **kwargs)
+
+    @action(detail=True, methods=['post'])
+    def confirm(self, request, pk=None):
+        if request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Подтверждать возврат поставщику может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+
+        supplier_return = self.get_object()
+        try:
+            supplier_return.confirm(request.user)
+        except ValidationError as exc:
+            message = exc.message if hasattr(exc, 'message') else (
+                exc.messages if hasattr(exc, 'messages') else str(exc)
+            )
+            return Response({'detail': message}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = SupplierReturnSerializer(supplier_return, context={'request': request})
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        if request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Отменять возврат поставщику может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+
+        supplier_return = self.get_object()
+        if supplier_return.status == 'confirmed':
+            return Response({'detail': 'Нельзя отменить уже подтвержденный возврат поставщику.'}, status=status.HTTP_400_BAD_REQUEST)
+        if supplier_return.status == 'cancelled':
+            return Response({'detail': 'Возврат поставщику уже отменен.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        supplier_return.status = 'cancelled'
+        supplier_return.save(update_fields=['status'])
+        return Response({'detail': 'Возврат поставщику отменен.', 'status': supplier_return.status})

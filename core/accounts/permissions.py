@@ -124,6 +124,54 @@ class IsManagerOrLogisticsReadOnly(permissions.BasePermission):
         return request.user.role in self.manager_roles
 
 
+class IsManagerWarehouseAgentReadOnly(permissions.BasePermission):
+    """Managers can modify, warehouse staff and agents can read."""
+
+    readable_roles = {
+        'super_admin',
+        'company_admin',
+        'manager',
+        'warehouse_worker',
+        'agent',
+    }
+    writable_roles = {
+        'super_admin',
+        'company_admin',
+        'manager',
+    }
+
+    def has_permission(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return False
+        if request.method in permissions.SAFE_METHODS:
+            return request.user.role in self.readable_roles
+        return request.user.role in self.writable_roles
+
+
+class IsAccountantOrAgentReadOnly(permissions.BasePermission):
+    """Accountants can modify cash data, agents can only read it."""
+
+    readable_roles = {
+        'super_admin',
+        'company_admin',
+        'manager',
+        'accountant',
+        'agent',
+    }
+    writable_roles = {
+        'super_admin',
+        'company_admin',
+        'accountant',
+    }
+
+    def has_permission(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return False
+        if request.method in permissions.SAFE_METHODS:
+            return request.user.role in self.readable_roles
+        return request.user.role in self.writable_roles
+
+
 class IsAccountant(permissions.BasePermission):
     """Permission for accountant and above"""
 

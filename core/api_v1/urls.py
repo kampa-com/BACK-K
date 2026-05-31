@@ -19,7 +19,7 @@ from counterparties.views import CustomerViewSet, SupplierViewSet
 from finance.views import PaymentViewSet, CashboxViewSet, EmployeeSalaryViewSet, TransactionViewSet
 from reports import views as reports_views
 from sales.views import SaleExpenseViewSet, SaleReturnViewSet, SaleViewSet
-from purchases.views import PurchaseViewSet
+from purchases.views import PurchaseViewSet, SupplierReturnViewSet
 
 # Create router for automatic URL routing
 router = DefaultRouter()
@@ -48,6 +48,7 @@ router.register(r'sale-returns', SaleReturnViewSet, basename='sale-return')
 
 # Purchases
 router.register(r'purchases', PurchaseViewSet, basename='purchase')
+router.register(r'supplier-returns', SupplierReturnViewSet, basename='supplier-return')
 
 # Finance
 router.register(r'payments', PaymentViewSet, basename='payment')

@@ -5,6 +5,7 @@ from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth import update_session_auth_hash
 from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
+from companies.utils import get_default_company
 from .models import User
 from .serializers import (
     UserSerializer,
@@ -116,14 +117,19 @@ class UserViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def my_customers(self, request):
-        """Customers assigned to current agent."""
+        """Customers visible to current agent inside their company."""
         if not getattr(request.user, 'is_authenticated', False) or getattr(request.user, 'role', None) != 'agent':
             return Response({'detail': 'Доступно только агенту'}, status=status.HTTP_403_FORBIDDEN)
 
         from counterparties.models import Customer
         from counterparties.serializers import CustomerListSerializer
 
-        customers = Customer.objects.filter(agent=request.user)
+        company_ids = list(request.user.companies.values_list('id', flat=True))
+        if not company_ids:
+            default_company = get_default_company()
+            company_ids = [default_company.id] if default_company else []
+
+        customers = Customer.objects.filter(company_id__in=company_ids).distinct()
         customers = apply_search(customers, request, ['name', 'phone', 'email', 'contact_person'])
         is_active = request.query_params.get('is_active')
         if is_active is not None:

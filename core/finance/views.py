@@ -1,8 +1,10 @@
-from rest_framework import viewsets, filters
+from rest_framework import viewsets, filters, status
+from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
+from django.db.models import Q
 
-from accounts.permissions import IsAccountant
+from accounts.permissions import IsAccountant, IsAccountantOrAgentReadOnly
 from finance.models import Cashbox, EmployeeSalary, Payment, FinanceTransaction
 from finance.serializers import (
     CashboxSerializer,
@@ -13,12 +15,13 @@ from finance.serializers import (
     PaymentListSerializer,
     FinanceTransactionSerializer,
 )
+from sales.models import Sale
 
 
 class CashboxViewSet(viewsets.ModelViewSet):
     """ViewSet for cashboxes."""
     queryset = Cashbox.objects.all()
-    permission_classes = [IsAuthenticated, IsAccountant]
+    permission_classes = [IsAuthenticated, IsAccountantOrAgentReadOnly]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['company', 'type', 'is_active']
     search_fields = ['name', 'currency']
@@ -37,7 +40,7 @@ class CashboxViewSet(viewsets.ModelViewSet):
 class PaymentViewSet(viewsets.ModelViewSet):
     """ViewSet for payments."""
     queryset = Payment.objects.all()
-    permission_classes = [IsAuthenticated, IsAccountant]
+    permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['company', 'cashbox', 'direction', 'method', 'sale', 'purchase']
     search_fields = ['sale__number', 'purchase__number', 'note']
@@ -50,7 +53,53 @@ class PaymentViewSet(viewsets.ModelViewSet):
         return PaymentSerializer
 
     def get_queryset(self):
-        return Payment.objects.select_related('cashbox', 'sale', 'purchase', 'created_by')
+        queryset = Payment.objects.select_related('cashbox', 'sale', 'purchase', 'created_by')
+        user = self.request.user
+        if user.role == 'agent':
+            return queryset.filter(
+                Q(sale__assigned_agent=user) | Q(sale__created_by=user)
+            ).distinct()
+        return queryset
+
+    def create(self, request, *args, **kwargs):
+        if request.user.role == 'agent':
+            sale_id = request.data.get('sale')
+            purchase_id = request.data.get('purchase')
+            direction = request.data.get('direction')
+
+            if purchase_id:
+                return Response({'detail': 'Агент не может создавать платежи по закупкам.'}, status=status.HTTP_403_FORBIDDEN)
+            if not sale_id:
+                return Response({'detail': 'Агент может создавать платеж только для своей продажи.'}, status=status.HTTP_403_FORBIDDEN)
+            if direction != 'in':
+                return Response({'detail': 'Агент может создавать только входящий платеж по продаже.'}, status=status.HTTP_403_FORBIDDEN)
+
+            sale = Sale.objects.filter(id=sale_id).filter(
+                Q(assigned_agent=request.user) | Q(created_by=request.user)
+            ).first()
+            if not sale:
+                return Response({'detail': 'У вас недостаточно прав для платежа по этой продаже.'}, status=status.HTTP_403_FORBIDDEN)
+
+            return super().create(request, *args, **kwargs)
+
+        if request.user.role not in {'super_admin', 'company_admin', 'accountant'}:
+            return Response({'detail': 'У вас недостаточно прав для выполнения данного действия.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        if request.user.role not in {'super_admin', 'company_admin', 'accountant'}:
+            return Response({'detail': 'У вас недостаточно прав для выполнения данного действия.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if request.user.role not in {'super_admin', 'company_admin', 'accountant'}:
+            return Response({'detail': 'У вас недостаточно прав для выполнения данного действия.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if request.user.role not in {'super_admin', 'company_admin', 'accountant'}:
+            return Response({'detail': 'У вас недостаточно прав для выполнения данного действия.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
 
 
 class TransactionViewSet(viewsets.ReadOnlyModelViewSet):

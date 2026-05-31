@@ -5,6 +5,7 @@ from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
+from companies.utils import get_default_company
 from counterparties.models import Customer, DebtEntry, Supplier
 from counterparties.serializers import (
     CustomerManualDebtSerializer,
@@ -18,6 +19,14 @@ from accounts.permissions import IsManager, IsManagerOrAgent
 
 
 MANAGER_ROLES = {'super_admin', 'company_admin', 'manager'}
+
+
+def get_visible_company_ids_for_user(user):
+    company_ids = list(user.companies.values_list('id', flat=True))
+    if company_ids:
+        return company_ids
+    default_company = get_default_company()
+    return [default_company.id] if default_company else []
 
 
 class CustomerViewSet(viewsets.ModelViewSet):
@@ -38,7 +47,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         queryset = Customer.objects.select_related('agent', 'company', 'created_by')
         if self.request.user.role == 'agent':
-            return queryset.filter(agent=self.request.user)
+            return queryset.filter(company_id__in=get_visible_company_ids_for_user(self.request.user)).distinct()
         return queryset
 
     def create(self, request, *args, **kwargs):

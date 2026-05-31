@@ -22,7 +22,7 @@ from .serializers import (
     StockAdjustmentSerializer,
     StockBulkAdjustmentSerializer,
 )
-from accounts.permissions import IsManager, IsManagerOrLogisticsReadOnly
+from accounts.permissions import IsManager, IsManagerOrLogisticsReadOnly, IsManagerWarehouseAgentReadOnly
 from utils.helpers import get_date_range
 
 
@@ -117,7 +117,7 @@ class StockViewSet(viewsets.ModelViewSet):
     partial_update: Partially update stock
     """
     queryset = Stock.objects.all()
-    permission_classes = [IsAuthenticated, IsManager]
+    permission_classes = [IsAuthenticated, IsManagerWarehouseAgentReadOnly]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['warehouse', 'product']
     search_fields = ['product__name', 'product__sku']

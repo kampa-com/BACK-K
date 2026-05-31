@@ -124,6 +124,7 @@ class DebtEntry(models.Model):
         ('sale', 'Продажа'),
         ('purchase', 'Закупка'),
         ('payment', 'Платеж'),
+        ('supplier_return', 'Возврат поставщику'),
         ('manual', 'Ручная корректировка'),
     ]
     DIRECTION_CHOICES = [
@@ -260,6 +261,30 @@ class DebtEntry(models.Model):
                 'amount': purchase.total_amount,
                 'note': f'Закупка {purchase.number}',
                 'created_by': purchase.created_by,
+            }
+        )
+
+    @classmethod
+    def sync_from_supplier_return(cls, supplier_return):
+        lookup = {'source_type': 'supplier_return', 'source_id': supplier_return.id}
+        if (
+            supplier_return.status != 'confirmed' or
+            not supplier_return.supplier_id or
+            supplier_return.total_amount <= 0
+        ):
+            cls._replace_source_entries(lookup, {'amount': Decimal('0.00')})
+            return
+        cls._replace_source_entries(
+            lookup,
+            {
+                'date': supplier_return.date,
+                'company': supplier_return.company,
+                'customer': None,
+                'supplier': supplier_return.supplier,
+                'direction': 'decrease',
+                'amount': supplier_return.total_amount,
+                'note': f'Возврат поставщику {supplier_return.number}',
+                'created_by': supplier_return.created_by,
             }
         )
 

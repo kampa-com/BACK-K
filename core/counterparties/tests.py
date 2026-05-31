@@ -5,6 +5,7 @@ from rest_framework.test import APITestCase
 
 from accounts.models import User
 from companies.models import Company
+from companies.models import CompanyMember
 from counterparties.models import Customer, DebtEntry, Supplier
 from finance.models import Cashbox, Payment
 from products.models import Product
@@ -44,6 +45,7 @@ class CounterpartyDebtHistoryTests(APITestCase):
             agent=self.agent,
             created_by=self.manager,
         )
+        CompanyMember.objects.create(company=self.company, user=self.agent, role='employee')
         self.supplier = Supplier.objects.create(
             name='Debt Supplier',
             company=self.company,
@@ -159,6 +161,43 @@ class CounterpartyDebtHistoryTests(APITestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['note'], 'Manual opening balance')
 
+    def test_agent_can_view_all_company_customers(self):
+        other_agent = User.objects.create_user(
+            email='other-company-agent@example.com',
+            password='testpass123',
+            first_name='Other',
+            last_name='Agent',
+            role='agent',
+        )
+        CompanyMember.objects.create(company=self.company, user=other_agent, role='employee')
+        shared_customer = Customer.objects.create(
+            name='Shared Company Customer',
+            company=self.company,
+            phone='+996555777111',
+            agent=other_agent,
+            created_by=self.manager,
+        )
+        self.client.force_authenticate(self.agent)
+
+        response = self.client.get('/api/v1/customers/')
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.data['results'] if isinstance(response.data, dict) else response.data
+        self.assertEqual(len(rows), 2)
+        returned_ids = {row['id'] for row in rows}
+        self.assertEqual(returned_ids, {self.customer.id, shared_customer.id})
+
+    def test_agent_without_company_membership_still_sees_default_company_customers(self):
+        CompanyMember.objects.filter(company=self.company, user=self.agent).delete()
+        self.client.force_authenticate(self.agent)
+
+        response = self.client.get('/api/v1/customers/')
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.data['results'] if isinstance(response.data, dict) else response.data
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], self.customer.id)
+
     def test_debts_report_uses_counterparty_balances_and_recent_entries(self):
         DebtEntry.objects.create(
             date=date(2026, 5, 20),
@@ -187,6 +226,9 @@ class CounterpartyDebtHistoryTests(APITestCase):
         self.assertEqual(report_response.data['summary']['receivables_total'], '300.00')
         self.assertEqual(report_response.data['summary']['payables_total'], '180.00')
         self.assertEqual(report_response.data['summary']['net_position'], '120.00')
-        self.assertEqual(report_response.data['receivables'][0]['customer_id'], self.customer.id)
-        self.assertEqual(report_response.data['payables'][0]['supplier_id'], self.supplier.id)
-        self.assertEqual(report_response.data['recent_entries'][0]['counterparty_type'], 'supplier')
+        receivables = report_response.data['receivables']['results'] if isinstance(report_response.data['receivables'], dict) else report_response.data['receivables']
+        payables = report_response.data['payables']['results'] if isinstance(report_response.data['payables'], dict) else report_response.data['payables']
+        recent_entries = report_response.data['recent_entries']['results'] if isinstance(report_response.data['recent_entries'], dict) else report_response.data['recent_entries']
+        self.assertEqual(receivables[0]['customer_id'], self.customer.id)
+        self.assertEqual(payables[0]['supplier_id'], self.supplier.id)
+        self.assertEqual(recent_entries[0]['counterparty_type'], 'supplier')

@@ -53,7 +53,7 @@ class StockManualAdjustmentApiTests(APITestCase):
             {
                 'quantity': '25.00',
                 'reserved': '4.00',
-                'note': 'Инвентаризация',
+                'note': 'Inventory review',
             },
             format='json',
         )
@@ -68,14 +68,14 @@ class StockManualAdjustmentApiTests(APITestCase):
         self.assertEqual(response.data['stock']['reserved'], '4.00')
         self.assertEqual(movement.movement_type, 'adjustment')
         self.assertEqual(movement.quantity, Decimal('5.00'))
-        self.assertIn('Инвентаризация', movement.note)
+        self.assertIn('Inventory review', movement.note)
 
     def test_patch_stock_logs_manual_adjustment_movement(self):
         response = self.client.patch(
             f'/api/v1/stocks/{self.stock.id}/',
             {
                 'quantity': '18.00',
-                'note': 'Исправление остатка',
+                'note': 'Fix stock quantity',
             },
             format='json',
         )
@@ -90,7 +90,7 @@ class StockManualAdjustmentApiTests(APITestCase):
         self.assertEqual(self.stock.quantity, Decimal('18.00'))
         self.assertEqual(self.stock.reserved, Decimal('3.00'))
         self.assertEqual(movement.quantity, Decimal('2.00'))
-        self.assertIn('Исправление остатка', movement.note)
+        self.assertIn('Fix stock quantity', movement.note)
 
     def test_stock_adjustment_rejects_reserved_above_quantity(self):
         response = self.client.post(
@@ -123,7 +123,7 @@ class StockManualAdjustmentApiTests(APITestCase):
                 'warehouse': self.warehouse.id,
                 'quantity': '7.00',
                 'reserved': '1.00',
-                'note': 'Первичная установка остатка',
+                'note': 'Initial stock setup',
             },
             format='json',
         )
@@ -136,7 +136,7 @@ class StockManualAdjustmentApiTests(APITestCase):
         self.assertEqual(stock.reserved, Decimal('1.00'))
         self.assertEqual(response.data['stock']['quantity'], '7.00')
         self.assertEqual(movement.quantity, Decimal('7.00'))
-        self.assertIn('Первичная установка остатка', movement.note)
+        self.assertIn('Initial stock setup', movement.note)
 
     def test_creating_stock_with_initial_quantity_creates_adjustment_movement(self):
         new_product = Product.objects.create(
@@ -156,7 +156,7 @@ class StockManualAdjustmentApiTests(APITestCase):
                 'warehouse': self.warehouse.id,
                 'quantity': '9.00',
                 'reserved': '2.00',
-                'note': 'Создано вручную',
+                'note': 'Created manually',
             },
             format='json',
         )
@@ -168,4 +168,75 @@ class StockManualAdjustmentApiTests(APITestCase):
         self.assertEqual(stock.quantity, Decimal('9.00'))
         self.assertEqual(stock.reserved, Decimal('2.00'))
         self.assertEqual(movement.quantity, Decimal('9.00'))
-        self.assertIn('Создано вручную', movement.note)
+        self.assertIn('Created manually', movement.note)
+
+
+class AgentWarehouseReadAccessTests(APITestCase):
+    def setUp(self):
+        self.manager = User.objects.create_user(
+            email='warehouse-admin@example.com',
+            password='testpass123',
+            first_name='Warehouse',
+            last_name='Admin',
+            role='manager',
+        )
+        self.agent = User.objects.create_user(
+            email='warehouse-agent@example.com',
+            password='testpass123',
+            first_name='Warehouse',
+            last_name='Agent',
+            role='agent',
+        )
+        self.company = Company.objects.create(
+            name='Kampa Warehouse Access',
+            legal_name='Kampa Warehouse Access LLC',
+            inn='111000222',
+            address='Bishkek',
+            phone='+996555121212',
+            created_by=self.manager,
+        )
+        self.warehouse = Warehouse.objects.create(
+            name='Agent Visible Warehouse',
+            company=self.company,
+            created_by=self.manager,
+        )
+        self.product = Product.objects.create(
+            name='Agent Visible Product',
+            sku='AG-STOCK-1',
+            unit='pcs',
+            company=self.company,
+            warehouse=self.warehouse,
+            selling_price=Decimal('20.00'),
+            created_by=self.manager,
+        )
+        self.stock = Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('11.00'),
+            reserved=Decimal('1.00'),
+        )
+        self.client.force_authenticate(self.agent)
+
+    def test_agent_can_view_warehouses_and_stocks(self):
+        warehouses_response = self.client.get('/api/v1/warehouses/')
+        stocks_response = self.client.get('/api/v1/stocks/')
+
+        self.assertEqual(warehouses_response.status_code, 200)
+        self.assertEqual(stocks_response.status_code, 200)
+
+        warehouse_rows = warehouses_response.data['results'] if isinstance(warehouses_response.data, dict) else warehouses_response.data
+        stock_rows = stocks_response.data['results'] if isinstance(stocks_response.data, dict) else stocks_response.data
+
+        self.assertEqual(warehouse_rows[0]['id'], self.warehouse.id)
+        self.assertEqual(stock_rows[0]['id'], self.stock.id)
+
+    def test_agent_cannot_adjust_stock(self):
+        response = self.client.post(
+            f'/api/v1/stocks/{self.stock.id}/adjust/',
+            {
+                'quantity': '13.00',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 403)

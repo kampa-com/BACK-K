@@ -1,4 +1,4 @@
-from rest_framework import serializers
+﻿from rest_framework import serializers
 from django.db.models import Sum
 from django.utils import timezone
 
@@ -32,12 +32,20 @@ def validate_sale_stock_availability(warehouse, items_data):
         if requested_quantity > available_quantity:
             product = stock.product if stock else Product.objects.get(pk=product_id)
             errors[str(product_id)] = (
-                f'Недостаточно остатка для товара "{product.name}". '
-                f'Доступно: {available_quantity:.2f}, требуется: {requested_quantity:.2f}.'
+                f'РќРµРґРѕСЃС‚Р°С‚РѕС‡РЅРѕ РѕСЃС‚Р°С‚РєР° РґР»СЏ С‚РѕРІР°СЂР° "{product.name}". '
+                f'Р”РѕСЃС‚СѓРїРЅРѕ: {available_quantity:.2f}, С‚СЂРµР±СѓРµС‚СЃСЏ: {requested_quantity:.2f}.'
             )
 
     if errors:
         raise serializers.ValidationError({'items': errors})
+
+
+def get_visible_company_ids_for_user(user):
+    company_ids = list(user.companies.values_list('id', flat=True))
+    if company_ids:
+        return company_ids
+    default_company = get_default_company()
+    return [default_company.id] if default_company else []
 
 
 class SaleItemSerializer(serializers.ModelSerializer):
@@ -67,33 +75,33 @@ class SaleItemSerializer(serializers.ModelSerializer):
 
         if not product and not barcode:
             raise serializers.ValidationError({
-                'product': 'РЈРєР°Р¶РёС‚Рµ С‚РѕРІР°СЂ РёР»Рё С€С‚СЂРёС…-РєРѕРґ.'
+                'product': 'Р Р€Р С”Р В°Р В¶Р С‘РЎвЂљР Вµ РЎвЂљР С•Р Р†Р В°РЎР‚ Р С‘Р В»Р С‘ РЎв‚¬РЎвЂљРЎР‚Р С‘РЎвЂ¦-Р С”Р С•Р Т‘.'
             })
 
         if barcode:
             barcode_product = Product.objects.filter(barcode=barcode, is_active=True).first()
             if not barcode_product:
                 raise serializers.ValidationError({
-                    'product_barcode': 'РўРѕРІР°СЂ СЃ С‚Р°РєРёРј С€С‚СЂРёС…-РєРѕРґРѕРј РЅРµ РЅР°Р№РґРµРЅ.'
+                    'product_barcode': 'Р СћР С•Р Р†Р В°РЎР‚ РЎРѓ РЎвЂљР В°Р С”Р С‘Р С РЎв‚¬РЎвЂљРЎР‚Р С‘РЎвЂ¦-Р С”Р С•Р Т‘Р С•Р С Р Р…Р Вµ Р Р…Р В°Р в„–Р Т‘Р ВµР Р….'
                 })
 
             if product and product != barcode_product:
                 raise serializers.ValidationError({
-                    'product_barcode': 'РЁС‚СЂРёС…-РєРѕРґ РЅРµ СЃРѕРѕС‚РІРµС‚СЃС‚РІСѓРµС‚ РІС‹Р±СЂР°РЅРЅРѕРјСѓ С‚РѕРІР°СЂСѓ.'
+                    'product_barcode': 'Р РЃРЎвЂљРЎР‚Р С‘РЎвЂ¦-Р С”Р С•Р Т‘ Р Р…Р Вµ РЎРѓР С•Р С•РЎвЂљР Р†Р ВµРЎвЂљРЎРѓРЎвЂљР Р†РЎС“Р ВµРЎвЂљ Р Р†РЎвЂ№Р В±РЎР‚Р В°Р Р…Р Р…Р С•Р СРЎС“ РЎвЂљР С•Р Р†Р В°РЎР‚РЎС“.'
                 })
 
             product = barcode_product
 
         if product and not product.is_active:
             raise serializers.ValidationError({
-                'product': 'РќРµР»СЊР·СЏ РїСЂРѕРґР°РІР°С‚СЊ РЅРµР°РєС‚РёРІРЅС‹Р№ С‚РѕРІР°СЂ.'
+                'product': 'Р СњР ВµР В»РЎРЉР В·РЎРЏ Р С—РЎР‚Р С•Р Т‘Р В°Р Р†Р В°РЎвЂљРЎРЉ Р Р…Р ВµР В°Р С”РЎвЂљР С‘Р Р†Р Р…РЎвЂ№Р в„– РЎвЂљР С•Р Р†Р В°РЎР‚.'
             })
 
         attrs['product'] = product
 
         if attrs.get('quantity') is not None and attrs['quantity'] <= 0:
             raise serializers.ValidationError({
-                'quantity': 'РљРѕР»РёС‡РµСЃС‚РІРѕ РґРѕР»Р¶РЅРѕ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ РЅСѓР»СЏ.'
+                'quantity': 'Р С™Р С•Р В»Р С‘РЎвЂЎР ВµРЎРѓРЎвЂљР Р†Р С• Р Т‘Р С•Р В»Р В¶Р Р…Р С• Р В±РЎвЂ№РЎвЂљРЎРЉ Р В±Р С•Р В»РЎРЉРЎв‚¬Р Вµ Р Р…РЎС“Р В»РЎРЏ.'
             })
 
         return attrs
@@ -130,11 +138,11 @@ class PackageAwareSaleItemSerializer(SaleItemSerializer):
         if package:
             if package.product_id != attrs['product'].id:
                 raise serializers.ValidationError({
-                    'package': 'Выбранная упаковка не принадлежит товару.'
+                    'package': 'Р’С‹Р±СЂР°РЅРЅР°СЏ СѓРїР°РєРѕРІРєР° РЅРµ РїСЂРёРЅР°РґР»РµР¶РёС‚ С‚РѕРІР°СЂСѓ.'
                 })
             if package_quantity is None or package_quantity <= 0:
                 raise serializers.ValidationError({
-                    'package_quantity': 'Количество упаковок должно быть больше нуля.'
+                    'package_quantity': 'РљРѕР»РёС‡РµСЃС‚РІРѕ СѓРїР°РєРѕРІРѕРє РґРѕР»Р¶РЅРѕ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ РЅСѓР»СЏ.'
                 })
             attrs['quantity'] = package.units_count * package_quantity
 
@@ -213,7 +221,7 @@ class SaleSerializer(serializers.ModelSerializer):
 
     def validate_assigned_agent(self, value):
         if value and value.role != 'agent':
-            raise serializers.ValidationError('У выбранного пользователя должна быть роль agent.')
+            raise serializers.ValidationError('РЈ РІС‹Р±СЂР°РЅРЅРѕРіРѕ РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ РґРѕР»Р¶РЅР° Р±С‹С‚СЊ СЂРѕР»СЊ agent.')
         return value
 
     def validate(self, attrs):
@@ -229,18 +237,18 @@ class SaleSerializer(serializers.ModelSerializer):
         if delivery_type == 'agent':
             if is_agent and not assigned_agent:
                 attrs['assigned_agent'] = request.user
-            if not assigned_agent and customer and customer.agent:
+            if not is_agent and not assigned_agent and customer and customer.agent:
                 attrs['assigned_agent'] = customer.agent
             if not attrs.get('assigned_agent', assigned_agent) and not (is_manager or is_agent):
-                raise serializers.ValidationError({'assigned_agent': 'Выберите агента для доставки.'})
+                raise serializers.ValidationError({'assigned_agent': 'Р’С‹Р±РµСЂРёС‚Рµ Р°РіРµРЅС‚Р° РґР»СЏ РґРѕСЃС‚Р°РІРєРё.'})
 
         if is_agent:
             selected_customer = attrs.get('customer', customer)
             selected_agent = attrs.get('assigned_agent', assigned_agent)
-            if selected_customer and selected_customer.agent_id != request.user.id:
-                raise serializers.ValidationError({'customer': 'РђРіРµРЅС‚ РјРѕР¶РµС‚ СЃРѕР·РґР°РІР°С‚СЊ Р·Р°СЏРІРєРё С‚РѕР»СЊРєРѕ РґР»СЏ СЃРІРѕРёС… РєР»РёРµРЅС‚РѕРІ.'})
+            if selected_customer and selected_customer.company_id not in get_visible_company_ids_for_user(request.user):
+                raise serializers.ValidationError({'customer': 'Р С’Р С–Р ВµР Р…РЎвЂљ Р СР С•Р В¶Р ВµРЎвЂљ РЎРѓР С•Р В·Р Т‘Р В°Р Р†Р В°РЎвЂљРЎРЉ Р В·Р В°РЎРЏР Р†Р С”Р С‘ РЎвЂљР С•Р В»РЎРЉР С”Р С• Р Т‘Р В»РЎРЏ РЎРѓР Р†Р С•Р С‘РЎвЂ¦ Р С”Р В»Р С‘Р ВµР Р…РЎвЂљР С•Р Р†.'})
             if selected_agent and selected_agent.id != request.user.id:
-                raise serializers.ValidationError({'assigned_agent': 'РђРіРµРЅС‚ РЅРµ РјРѕР¶РµС‚ РЅР°Р·РЅР°С‡Р°С‚СЊ РґСЂСѓРіРѕРіРѕ Р°РіРµРЅС‚Р° РЅР° СЃРІРѕСЋ Р·Р°СЏРІРєСѓ.'})
+                raise serializers.ValidationError({'assigned_agent': 'Р С’Р С–Р ВµР Р…РЎвЂљ Р Р…Р Вµ Р СР С•Р В¶Р ВµРЎвЂљ Р Р…Р В°Р В·Р Р…Р В°РЎвЂЎР В°РЎвЂљРЎРЉ Р Т‘РЎР‚РЎС“Р С–Р С•Р С–Р С• Р В°Р С–Р ВµР Р…РЎвЂљР В° Р Р…Р В° РЎРѓР Р†Р С•РЎР‹ Р В·Р В°РЎРЏР Р†Р С”РЎС“.'})
 
         if items_data is not None:
             validate_sale_stock_availability(warehouse, items_data)
@@ -311,6 +319,7 @@ class SaleSerializer(serializers.ModelSerializer):
 class SaleListSerializer(serializers.ModelSerializer):
     """Simplified serializer for sale list."""
     customer_name = serializers.SerializerMethodField()
+    warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     price_type_display = serializers.CharField(source='get_price_type_display', read_only=True)
     delivery_responsible_type_display = serializers.CharField(source='get_delivery_responsible_type_display', read_only=True)
@@ -322,18 +331,19 @@ class SaleListSerializer(serializers.ModelSerializer):
     balance = serializers.ReadOnlyField()
     expenses_total = serializers.ReadOnlyField()
     net_amount = serializers.ReadOnlyField()
+    items = PackageAwareSaleItemSerializer(many=True, read_only=True)
 
     class Meta:
         model = Sale
         fields = (
-            'id', 'number', 'date', 'customer_name', 'status', 'status_display',
+            'id', 'number', 'date', 'customer_name', 'warehouse_name', 'status', 'status_display',
             'payment_type', 'on_credit', 'price_type', 'price_type_display',
             'delivery_responsible_type', 'delivery_responsible_type_display',
             'assigned_agent_name', 'delivery_status',
             'delivery_status_display', 'total_amount', 'paid_amount', 'balance',
             'expenses_total', 'net_amount', 'unloaded_at', 'unloaded_by_name',
             'payment_marked_at', 'payment_marked_by_name',
-            'payment_reviewed_at', 'payment_reviewed_by_name'
+            'payment_reviewed_at', 'payment_reviewed_by_name', 'items'
         )
 
     def get_customer_name(self, obj):
@@ -390,7 +400,7 @@ class SaleReturnItemSerializer(serializers.ModelSerializer):
 
     def validate_quantity(self, value):
         if value <= 0:
-            raise serializers.ValidationError('Количество должно быть больше нуля.')
+            raise serializers.ValidationError('РљРѕР»РёС‡РµСЃС‚РІРѕ РґРѕР»Р¶РЅРѕ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ РЅСѓР»СЏ.')
         return value
 
 
@@ -432,20 +442,20 @@ class SaleReturnSerializer(serializers.ModelSerializer):
         items_data = attrs.get('items')
 
         if sale and sale.status not in ('confirmed', 'shipped', 'completed'):
-            raise serializers.ValidationError({'sale': 'Возврат можно создать только по подтвержденной продаже.'})
+            raise serializers.ValidationError({'sale': 'Р’РѕР·РІСЂР°С‚ РјРѕР¶РЅРѕ СЃРѕР·РґР°С‚СЊ С‚РѕР»СЊРєРѕ РїРѕ РїРѕРґС‚РІРµСЂР¶РґРµРЅРЅРѕР№ РїСЂРѕРґР°Р¶Рµ.'})
 
         if self.instance and sale != self.instance.sale:
-            raise serializers.ValidationError({'sale': 'Нельзя менять продажу у созданного возврата.'})
+            raise serializers.ValidationError({'sale': 'РќРµР»СЊР·СЏ РјРµРЅСЏС‚СЊ РїСЂРѕРґР°Р¶Сѓ Сѓ СЃРѕР·РґР°РЅРЅРѕРіРѕ РІРѕР·РІСЂР°С‚Р°.'})
 
         request = self.context.get('request')
         if request and request.user.role == 'agent' and sale and sale.assigned_agent_id != request.user.id:
-            raise serializers.ValidationError({'sale': 'Эта продажа не назначена текущему агенту.'})
+            raise serializers.ValidationError({'sale': 'Р­С‚Р° РїСЂРѕРґР°Р¶Р° РЅРµ РЅР°Р·РЅР°С‡РµРЅР° С‚РµРєСѓС‰РµРјСѓ Р°РіРµРЅС‚Сѓ.'})
 
         if resolution == 'return_to_supplier' and not supplier:
-            raise serializers.ValidationError({'supplier': 'Выберите поставщика для возврата поставщику.'})
+            raise serializers.ValidationError({'supplier': 'Р’С‹Р±РµСЂРёС‚Рµ РїРѕСЃС‚Р°РІС‰РёРєР° РґР»СЏ РІРѕР·РІСЂР°С‚Р° РїРѕСЃС‚Р°РІС‰РёРєСѓ.'})
 
         if self.instance is None and not items_data:
-            raise serializers.ValidationError({'items': 'Добавьте хотя бы один товар в возврат.'})
+            raise serializers.ValidationError({'items': 'Р”РѕР±Р°РІСЊС‚Рµ С…РѕС‚СЏ Р±С‹ РѕРґРёРЅ С‚РѕРІР°СЂ РІ РІРѕР·РІСЂР°С‚.'})
 
         if items_data is not None and sale:
             self._validate_return_quantities(sale, items_data)
@@ -477,12 +487,12 @@ class SaleReturnSerializer(serializers.ModelSerializer):
         for product_id, requested_quantity in requested_by_product.items():
             sold_quantity = sale_quantities.get(product_id)
             if sold_quantity is None:
-                raise serializers.ValidationError({'items': 'В возврате есть товар, которого нет в продаже.'})
+                raise serializers.ValidationError({'items': 'Р’ РІРѕР·РІСЂР°С‚Рµ РµСЃС‚СЊ С‚РѕРІР°СЂ, РєРѕС‚РѕСЂРѕРіРѕ РЅРµС‚ РІ РїСЂРѕРґР°Р¶Рµ.'})
 
             available_quantity = sold_quantity - returned_by_product.get(product_id, 0)
             if requested_quantity > available_quantity:
                 raise serializers.ValidationError({
-                    'items': f'Количество возврата больше доступного. Доступно: {available_quantity}.'
+                    'items': f'РљРѕР»РёС‡РµСЃС‚РІРѕ РІРѕР·РІСЂР°С‚Р° Р±РѕР»СЊС€Рµ РґРѕСЃС‚СѓРїРЅРѕРіРѕ. Р”РѕСЃС‚СѓРїРЅРѕ: {available_quantity}.'
                 })
 
     def create(self, validated_data):
@@ -510,7 +520,7 @@ class SaleReturnSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         if instance.status != 'draft':
-            raise serializers.ValidationError('Изменять можно только черновик возврата.')
+            raise serializers.ValidationError('РР·РјРµРЅСЏС‚СЊ РјРѕР¶РЅРѕ С‚РѕР»СЊРєРѕ С‡РµСЂРЅРѕРІРёРє РІРѕР·РІСЂР°С‚Р°.')
 
         items_data = validated_data.pop('items', None)
 
@@ -647,10 +657,10 @@ class SaleInvoiceSerializer(serializers.ModelSerializer):
         return 'sale_delivery'
 
     def get_title(self, obj):
-        return 'РќР°РєР»Р°РґРЅР°СЏ РЅР° РґРѕСЃС‚Р°РІРєСѓ'
+        return 'Р СњР В°Р С”Р В»Р В°Р Т‘Р Р…Р В°РЎРЏ Р Р…Р В° Р Т‘Р С•РЎРѓРЎвЂљР В°Р Р†Р С”РЎС“'
 
     def get_counterparty_label(self, obj):
-        return 'РљР»РёРµРЅС‚'
+        return 'Р С™Р В»Р С‘Р ВµР Р…РЎвЂљ'
 
     def get_generated_at(self, obj):
         return timezone.localtime(timezone.now())
@@ -661,3 +671,4 @@ class SaleInvoiceSerializer(serializers.ModelSerializer):
             'received_by': '',
             'agent': '',
         }
+

@@ -1,9 +1,15 @@
 from django.contrib import admin
-from .models import Purchase, PurchaseItem
+from .models import Purchase, PurchaseItem, SupplierReturn, SupplierReturnItem
 
 
 class PurchaseItemInline(admin.TabularInline):
     model = PurchaseItem
+    extra = 1
+    raw_id_fields = ('product',)
+
+
+class SupplierReturnItemInline(admin.TabularInline):
+    model = SupplierReturnItem
     extra = 1
     raw_id_fields = ('product',)
 
@@ -39,3 +45,13 @@ class PurchaseAdmin(admin.ModelAdmin):
             'classes': ('collapse',)
         }),
     )
+
+
+@admin.register(SupplierReturn)
+class SupplierReturnAdmin(admin.ModelAdmin):
+    list_display = ('number', 'date', 'supplier', 'warehouse', 'total_amount', 'status', 'created_at')
+    list_filter = ('status', 'date', 'created_at')
+    search_fields = ('number', 'supplier__name', 'note')
+    inlines = [SupplierReturnItemInline]
+    readonly_fields = ('total_amount', 'confirmed_at', 'confirmed_by', 'created_at', 'updated_at', 'created_by')
+    raw_id_fields = ('company', 'supplier', 'warehouse')

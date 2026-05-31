@@ -70,7 +70,7 @@ class PurchaseInvoiceApiTests(APITestCase):
             warehouse=self.warehouse,
             created_by=self.manager,
         )
-        PurchaseItem.objects.create(
+        self.purchase_item = PurchaseItem.objects.create(
             purchase=self.purchase,
             product=self.product,
             quantity=Decimal('3.00'),
@@ -120,6 +120,9 @@ class PurchaseInvoiceApiTests(APITestCase):
         rows = response.data['results'] if isinstance(response.data, dict) and 'results' in response.data else response.data
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['id'], self.purchase.id)
+        self.assertEqual(rows[0]['warehouse_name'], self.warehouse.name)
+        self.assertEqual(rows[0]['items'][0]['product_name'], self.product.name)
+        self.assertEqual(rows[0]['items'][0]['quantity'], '3.00')
 
     def test_driver_sees_assigned_purchase_in_my_deliveries(self):
         self.purchase.status = 'confirmed'
@@ -214,3 +217,129 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertEqual(self.purchase.status, 'received')
         self.assertEqual(stock.quantity, Decimal('3.00'))
         self.assertEqual(self.purchase.received_by, self.warehouse_worker)
+
+    def test_warehouse_worker_can_partially_receive_purchase_and_return_rest(self):
+        self.purchase.status = 'arrived'
+        self.purchase.arrived_at = timezone.now()
+        self.purchase.save(update_fields=['status', 'arrived_at'])
+        self.client.force_authenticate(self.warehouse_worker)
+
+        response = self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/receive/',
+            {
+                'note': 'One item accepted, rest returned',
+                'items': [
+                    {'item_id': self.purchase_item.id, 'accepted_quantity': '1.00'}
+                ],
+            },
+            format='json'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.purchase.refresh_from_db()
+        self.purchase_item.refresh_from_db()
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+
+        self.assertEqual(self.purchase.status, 'received')
+        self.assertEqual(self.purchase.total_amount, Decimal('10.00'))
+        self.assertEqual(stock.quantity, Decimal('1.00'))
+        self.assertEqual(self.purchase_item.accepted_quantity, Decimal('1.00'))
+        self.assertEqual(self.purchase_item.returned_quantity, Decimal('2.00'))
+        self.assertEqual(response.data['items'][0]['accepted_quantity'], '1.00')
+        self.assertEqual(response.data['items'][0]['returned_quantity'], '2.00')
+
+    def test_receive_rejects_quantity_above_purchase_item_quantity(self):
+        self.purchase.status = 'arrived'
+        self.purchase.arrived_at = timezone.now()
+        self.purchase.save(update_fields=['status', 'arrived_at'])
+        self.client.force_authenticate(self.warehouse_worker)
+
+        response = self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/receive/',
+            {
+                'items': [
+                    {'item_id': self.purchase_item.id, 'accepted_quantity': '4.00'}
+                ],
+            },
+            format='json'
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Stock.objects.filter(product=self.product, warehouse=self.warehouse).exists())
+
+    def test_manager_can_return_existing_stock_to_supplier(self):
+        Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('5.00'),
+        )
+        self.purchase.status = 'received'
+        self.purchase.save(update_fields=['status'])
+        self.supplier.refresh_from_db()
+        self.assertEqual(self.supplier.balance, Decimal('30.00'))
+
+        create_response = self.client.post(
+            '/api/v1/supplier-returns/',
+            {
+                'date': '2026-05-30',
+                'supplier': self.supplier.id,
+                'warehouse': self.warehouse.id,
+                'note': 'Damaged batch',
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '2.00',
+                    }
+                ],
+            },
+            format='json',
+        )
+
+        self.assertEqual(create_response.status_code, 201)
+        self.assertEqual(create_response.data['status'], 'draft')
+        self.assertEqual(create_response.data['total_amount'], '20.00')
+
+        confirm_response = self.client.post(
+            f"/api/v1/supplier-returns/{create_response.data['id']}/confirm/",
+            format='json',
+        )
+
+        self.assertEqual(confirm_response.status_code, 200)
+        self.assertEqual(confirm_response.data['status'], 'confirmed')
+
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        self.supplier.refresh_from_db()
+        self.assertEqual(stock.quantity, Decimal('3.00'))
+        self.assertEqual(self.supplier.balance, Decimal('10.00'))
+
+    def test_supplier_return_blocks_when_stock_is_insufficient(self):
+        Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('1.00'),
+        )
+
+        create_response = self.client.post(
+            '/api/v1/supplier-returns/',
+            {
+                'date': '2026-05-30',
+                'supplier': self.supplier.id,
+                'warehouse': self.warehouse.id,
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '2.00',
+                    }
+                ],
+            },
+            format='json',
+        )
+
+        self.assertEqual(create_response.status_code, 201)
+
+        confirm_response = self.client.post(
+            f"/api/v1/supplier-returns/{create_response.data['id']}/confirm/",
+            format='json',
+        )
+
+        self.assertEqual(confirm_response.status_code, 400)
