@@ -5,6 +5,12 @@ from django_filters.rest_framework import DjangoFilterBackend
 from django.db.models import Q
 
 from accounts.permissions import IsAccountant, IsAccountantOrAgentReadOnly
+from finance.filters import (
+    CashboxFilter,
+    EmployeeSalaryFilter,
+    FinanceTransactionFilter,
+    PaymentFilter,
+)
 from finance.models import Cashbox, EmployeeSalary, Payment, FinanceTransaction
 from finance.serializers import (
     CashboxSerializer,
@@ -16,14 +22,16 @@ from finance.serializers import (
     FinanceTransactionSerializer,
 )
 from sales.models import Sale
+from utils.api import StandardResultsSetPagination
 
 
 class CashboxViewSet(viewsets.ModelViewSet):
     """ViewSet for cashboxes."""
     queryset = Cashbox.objects.all()
     permission_classes = [IsAuthenticated, IsAccountantOrAgentReadOnly]
+    pagination_class = StandardResultsSetPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['company', 'type', 'is_active']
+    filterset_class = CashboxFilter
     search_fields = ['name', 'currency']
     ordering_fields = ['name', 'balance', 'created_at']
     ordering = ['name']
@@ -41,8 +49,9 @@ class PaymentViewSet(viewsets.ModelViewSet):
     """ViewSet for payments."""
     queryset = Payment.objects.all()
     permission_classes = [IsAuthenticated]
+    pagination_class = StandardResultsSetPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['company', 'cashbox', 'direction', 'method', 'sale', 'purchase']
+    filterset_class = PaymentFilter
     search_fields = ['sale__number', 'purchase__number', 'note']
     ordering_fields = ['date', 'amount', 'created_at']
     ordering = ['-date', '-created_at']
@@ -107,8 +116,9 @@ class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = FinanceTransaction.objects.all()
     serializer_class = FinanceTransactionSerializer
     permission_classes = [IsAuthenticated, IsAccountant]
+    pagination_class = StandardResultsSetPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['company', 'cashbox', 'direction', 'payment']
+    filterset_class = FinanceTransactionFilter
     search_fields = ['note', 'payment__sale__number', 'payment__purchase__number']
     ordering_fields = ['date', 'amount', 'created_at']
     ordering = ['-date', '-created_at']
@@ -121,8 +131,9 @@ class EmployeeSalaryViewSet(viewsets.ModelViewSet):
     """ViewSet for employee salaries."""
     queryset = EmployeeSalary.objects.all()
     permission_classes = [IsAuthenticated, IsAccountant]
+    pagination_class = StandardResultsSetPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['company', 'employee', 'cashbox', 'status', 'date']
+    filterset_class = EmployeeSalaryFilter
     search_fields = ['employee__email', 'employee__first_name', 'employee__last_name', 'note']
     ordering_fields = ['date', 'amount', 'created_at', 'paid_at']
     ordering = ['-date', '-created_at']

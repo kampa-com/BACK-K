@@ -179,6 +179,32 @@ class Payment(models.Model):
         if self.purchase:
             self.purchase.recalculate_paid_amount()
 
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if self.sale and self.purchase:
+            raise ValidationError('Платеж нельзя одновременно привязывать и к продаже, и к закупке')
+
+        if self.amount <= 0:
+            raise ValidationError({'amount': 'Сумма платежа должна быть больше нуля'})
+
+        if self.sale and self.direction != 'in':
+            raise ValidationError({'direction': 'Для продажи допустим только приход'})
+
+        if self.purchase and self.direction != 'out':
+            raise ValidationError({'direction': 'Для закупки допустим только расход'})
+
+        if not self.sale and not self.purchase and not self.note.strip():
+            raise ValidationError({'note': 'Для прочего дохода или расхода укажите комментарий.'})
+
+    @property
+    def payment_scope(self):
+        if self.sale_id:
+            return 'sale'
+        if self.purchase_id:
+            return 'purchase'
+        return 'manual'
+
 
 class FinanceTransaction(models.Model):
     """Cashflow movement created from payments."""
@@ -236,6 +262,21 @@ class FinanceTransaction(models.Model):
             'cashbox': payment.cashbox,
             'company': payment.company,
             'date': payment.date,
+            'direction': payment.direction,
+            'amount': payment.amount,
+            'note': payment.note,
+            'created_by': payment.created_by,
+        }
+        cls.objects.update_or_create(payment=payment, defaults=defaults)
+
+    @classmethod
+    def sync_from_payment(cls, payment):
+        defaults = {
+            'cashbox': payment.cashbox,
+            'company': payment.company,
+            'date': payment.date,
+            'source_type': 'payment',
+            'source_id': payment.id,
             'direction': payment.direction,
             'amount': payment.amount,
             'note': payment.note,

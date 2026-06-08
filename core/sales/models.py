@@ -21,6 +21,11 @@ class Sale(models.Model):
         ('cash', 'РќР°Р»РёС‡РЅС‹Рµ'),
         ('credit', 'РљСЂРµРґРёС‚'),
     ]
+    SALE_TYPE_CHOICES = [
+        ('wholesale', '???????'),
+        ('retail', '?????????'),
+    ]
+
 
     PRICE_TYPE_CHOICES = [
         ('vip', 'VIP цена'),
@@ -63,6 +68,9 @@ class Sale(models.Model):
     )
 
     status = models.CharField('РЎС‚Р°С‚СѓСЃ', max_length=20, choices=STATUS_CHOICES, default='draft')
+    sale_type = models.CharField('??? ???????', max_length=20, choices=SALE_TYPE_CHOICES, default='wholesale')
+    retail_customer_name = models.CharField('??? ?????????? ???????', max_length=255, blank=True)
+    retail_customer_phone = models.CharField('??????? ?????????? ???????', max_length=50, blank=True)
     on_credit = models.BooleanField('Р’ РґРѕР»Рі', default=False)
     payment_type = models.CharField('РўРёРї РѕРїР»Р°С‚С‹', max_length=10, choices=PAYMENT_TYPE_CHOICES, default='cash')
     price_type = models.CharField('Тип цены', max_length=20, choices=PRICE_TYPE_CHOICES, default='standard')
@@ -84,6 +92,7 @@ class Sale(models.Model):
         verbose_name='Водитель'
     )
     delivery_status = models.CharField('Статус доставки', max_length=20, choices=DELIVERY_STATUS_CHOICES, default='pending')
+    sale_type = models.CharField('??? ???????', max_length=20, choices=SALE_TYPE_CHOICES, default='wholesale')
     delivered_at = models.DateTimeField('Дата доставки', null=True, blank=True)
     delivery_checked_at = models.DateTimeField('Дата проверки доставки', null=True, blank=True)
     delivery_confirmed_by = models.ForeignKey(
@@ -155,6 +164,16 @@ class Sale(models.Model):
                 self.number = f'S-{last_number + 1:06d}'
             else:
                 self.number = 'S-000001'
+        if self.sale_type == 'retail':
+            self.customer = None
+            self.on_credit = False
+            if self.delivery_responsible_type == 'agent':
+                self.delivery_responsible_type = 'pickup'
+            self.assigned_agent = None
+            self.assigned_driver = None
+        else:
+            self.retail_customer_name = ''
+            self.retail_customer_phone = ''
         if self.delivery_responsible_type == 'agent' and not self.assigned_agent_id and self.customer_id and self.customer.agent_id:
             self.assigned_agent = self.customer.agent
         if self.customer_id and not self.price_type:

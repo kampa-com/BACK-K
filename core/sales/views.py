@@ -47,7 +47,7 @@ class SaleViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, IsLogisticsStaff]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = [
-        'company', 'customer', 'warehouse', 'delivery_responsible_type',
+        'company', 'customer', 'warehouse', 'sale_type', 'delivery_responsible_type',
         'assigned_agent', 'status', 'delivery_status', 'on_credit'
     ]
     search_fields = ['number', 'customer__name', 'note']

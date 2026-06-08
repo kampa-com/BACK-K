@@ -80,6 +80,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
     supplier_driver_name = serializers.SerializerMethodField()
     supplier_driver_phone = serializers.SerializerMethodField()
     delivery_driver_name = serializers.SerializerMethodField()
+    use_driver = serializers.BooleanField(write_only=True, required=False, default=False)
     received_by_name = serializers.CharField(source='received_by.get_full_name', read_only=True)
     balance = serializers.ReadOnlyField()
 
@@ -89,6 +90,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
             'id', 'number', 'date', 'company', 'supplier', 'supplier_name',
             'warehouse', 'warehouse_name', 'status', 'status_display',
             'payment_type', 'on_credit', 'assigned_driver', 'assigned_driver_name',
+            'use_driver',
             'supplier_driver_name', 'supplier_driver_phone', 'delivery_driver_name', 'assigned_at',
             'delivery_started_at', 'arrived_at', 'received_at',
             'received_by', 'received_by_name', 'driver_note', 'warehouse_note',
@@ -113,11 +115,20 @@ class PurchaseSerializer(serializers.ModelSerializer):
             return obj.assigned_driver.get_full_name()
         return self.get_supplier_driver_name(obj)
 
+    def validate_assigned_driver(self, value):
+        if value and value.role != 'driver':
+            raise serializers.ValidationError('У выбранного пользователя должна быть роль driver.')
+        return value
+
     def create(self, validated_data):
         items_data = validated_data.pop('items', [])
+        validated_data.pop('use_driver', False)
         user = self.context['request'].user
         validated_data['created_by'] = user
         validated_data.setdefault('company', get_default_company())
+
+        if validated_data.get('assigned_driver') and not validated_data.get('assigned_at'):
+            validated_data['assigned_at'] = timezone.now()
 
         purchase = Purchase.objects.create(**validated_data)
 
@@ -129,6 +140,10 @@ class PurchaseSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         items_data = validated_data.pop('items', None)
+        validated_data.pop('use_driver', False)
+
+        if 'assigned_driver' in validated_data and validated_data.get('assigned_driver') and not instance.assigned_at:
+            validated_data['assigned_at'] = timezone.now()
 
         for attr, value in validated_data.items():
             setattr(instance, attr, value)

@@ -8,7 +8,7 @@ from accounts.models import User
 from companies.models import Company
 from counterparties.models import Supplier
 from products.models import Product
-from purchases.models import Purchase, PurchaseItem
+from purchases.models import Purchase, PurchaseItem, SupplierReturn
 from warehouses.models import Warehouse, Stock
 
 
@@ -111,7 +111,7 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertTrue(purchase.on_credit)
 
     def test_ready_for_receiving_shows_confirmed_purchases(self):
-        self.purchase.status = 'arrived'
+        self.purchase.status = 'confirmed'
         self.purchase.save(update_fields=['status'])
 
         response = self.client.get('/api/v1/purchases/ready_for_receiving/')
@@ -199,10 +199,9 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertEqual(arrive_response.data['status'], 'arrived')
         self.assertEqual(arrive_response.data['supplier_driver_name'], 'Supplier Driver')
 
-    def test_warehouse_worker_can_receive_arrived_purchase(self):
-        self.purchase.status = 'arrived'
-        self.purchase.arrived_at = timezone.now()
-        self.purchase.save(update_fields=['status', 'arrived_at'])
+    def test_warehouse_worker_can_receive_confirmed_purchase(self):
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
         self.client.force_authenticate(self.warehouse_worker)
 
         response = self.client.post(
@@ -217,11 +216,11 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertEqual(self.purchase.status, 'received')
         self.assertEqual(stock.quantity, Decimal('3.00'))
         self.assertEqual(self.purchase.received_by, self.warehouse_worker)
+        self.assertIsNotNone(self.purchase.arrived_at)
 
     def test_warehouse_worker_can_partially_receive_purchase_and_return_rest(self):
-        self.purchase.status = 'arrived'
-        self.purchase.arrived_at = timezone.now()
-        self.purchase.save(update_fields=['status', 'arrived_at'])
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
         self.client.force_authenticate(self.warehouse_worker)
 
         response = self.client.post(
@@ -247,11 +246,15 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertEqual(self.purchase_item.returned_quantity, Decimal('2.00'))
         self.assertEqual(response.data['items'][0]['accepted_quantity'], '1.00')
         self.assertEqual(response.data['items'][0]['returned_quantity'], '2.00')
+        supplier_return = SupplierReturn.objects.get(supplier=self.supplier, warehouse=self.warehouse)
+        self.assertEqual(supplier_return.status, 'draft')
+        self.assertEqual(supplier_return.total_amount, Decimal('20.00'))
+        self.assertEqual(supplier_return.items.count(), 1)
+        self.assertEqual(supplier_return.items.first().quantity, Decimal('2.00'))
 
     def test_receive_rejects_quantity_above_purchase_item_quantity(self):
-        self.purchase.status = 'arrived'
-        self.purchase.arrived_at = timezone.now()
-        self.purchase.save(update_fields=['status', 'arrived_at'])
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
         self.client.force_authenticate(self.warehouse_worker)
 
         response = self.client.post(
@@ -343,3 +346,26 @@ class PurchaseInvoiceApiTests(APITestCase):
         )
 
         self.assertEqual(confirm_response.status_code, 400)
+
+    def test_manager_can_set_driver_during_purchase_creation(self):
+        response = self.client.post(
+            '/api/v1/purchases/',
+            {
+                'date': '2026-05-31',
+                'supplier': self.supplier.id,
+                'warehouse': self.warehouse.id,
+                'assigned_driver': self.driver.id,
+                'use_driver': True,
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '2.00',
+                        'price': '10.00',
+                    }
+                ],
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['assigned_driver'], self.driver.id)

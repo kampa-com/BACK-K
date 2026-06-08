@@ -67,6 +67,31 @@ class PaymentSerializer(serializers.ModelSerializer):
         validated_data.setdefault('company', get_default_company())
         return super().create(validated_data)
 
+    def validate(self, attrs):
+        sale = attrs.get('sale', getattr(self.instance, 'sale', None))
+        purchase = attrs.get('purchase', getattr(self.instance, 'purchase', None))
+        direction = attrs.get('direction', getattr(self.instance, 'direction', None))
+        note = attrs.get('note', getattr(self.instance, 'note', ''))
+
+        if sale and purchase:
+            raise serializers.ValidationError('Платеж нельзя одновременно привязывать и к продаже, и к закупке')
+
+        if sale and direction != 'in':
+            raise serializers.ValidationError({'direction': 'Для продажи допустим только приход'})
+
+        if purchase and direction != 'out':
+            raise serializers.ValidationError({'direction': 'Для закупки допустим только расход'})
+
+        if not sale and not purchase and not str(note or '').strip():
+            raise serializers.ValidationError({'note': 'Для прочего дохода или расхода укажите комментарий.'})
+
+        return attrs
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['payment_scope'] = instance.payment_scope
+        return data
+
 
 class PaymentListSerializer(serializers.ModelSerializer):
     """Simplified serializer for payments."""
@@ -81,6 +106,12 @@ class PaymentListSerializer(serializers.ModelSerializer):
             'cashbox_name', 'sale_number', 'purchase_number'
         )
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['payment_scope'] = instance.payment_scope
+        data['note'] = instance.note
+        return data
+
 
 class FinanceTransactionSerializer(serializers.ModelSerializer):
     """Serializer for financial transactions."""
@@ -94,6 +125,11 @@ class FinanceTransactionSerializer(serializers.ModelSerializer):
             'source_type', 'source_id', 'direction', 'amount', 'note', 'created_at'
         )
         read_only_fields = fields
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['payment_scope'] = instance.payment.payment_scope if instance.payment_id else None
+        return data
 
 
 class EmployeeSalarySerializer(serializers.ModelSerializer):

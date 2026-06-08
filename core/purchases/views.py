@@ -96,7 +96,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         if request.user.role not in WAREHOUSE_RECEIVER_ROLES:
             return Response({'detail': 'Список приемки доступен только складу'}, status=status.HTTP_403_FORBIDDEN)
 
-        purchases = self.get_queryset().filter(status='arrived')
+        purchases = self.get_queryset().filter(status__in=Purchase.READY_FOR_RECEIVING_STATUSES)
         purchases = apply_date_range(purchases, request, 'date')
         supplier_id = request.query_params.get('supplier')
         if supplier_id:
@@ -316,7 +316,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         purchase = self.get_object()
         if purchase.status == 'received':
             return Response({'detail': 'Закупка уже принята на склад'}, status=status.HTTP_400_BAD_REQUEST)
-        if purchase.status != 'arrived':
+        if purchase.status not in Purchase.READY_FOR_RECEIVING_STATUSES:
             return Response({'detail': 'Принять на склад можно только подтвержденную закупку'}, status=status.HTTP_400_BAD_REQUEST)
 
         serializer = PurchaseReceiveSerializer(data=request.data, context={'purchase': purchase})

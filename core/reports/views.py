@@ -53,6 +53,9 @@ def current_month_range():
     return today.replace(day=1), today
 
 
+PURCHASE_READY_STATUSES = ('confirmed', 'assigned', 'in_transit', 'arrived')
+
+
 def is_excel_export(request):
     return (request.query_params.get('export') or '').strip().lower() in {'excel', 'xlsx'}
 
@@ -218,6 +221,7 @@ def build_excel_response(filename, sheets):
 def filter_sales_queryset(request, queryset):
     customer_id = request.query_params.get('customer')
     warehouse_id = request.query_params.get('warehouse')
+    sale_type = request.query_params.get('sale_type')
     status_value = request.query_params.get('status')
     delivery_status = request.query_params.get('delivery_status')
     assigned_agent = request.query_params.get('assigned_agent')
@@ -226,6 +230,8 @@ def filter_sales_queryset(request, queryset):
         queryset = queryset.filter(customer_id=customer_id)
     if warehouse_id:
         queryset = queryset.filter(warehouse_id=warehouse_id)
+    if sale_type:
+        queryset = queryset.filter(sale_type=sale_type)
     if status_value:
         queryset = queryset.filter(status=status_value)
     if delivery_status:
@@ -330,7 +336,7 @@ class DashboardView(APIView):
         sales_payment_review = sales.filter(status='payment_pending').count()
         sales_warehouse_queue = sales.filter(status='confirmed').count()
         purchase_assign_driver = purchases.filter(status='confirmed').count()
-        purchase_ready_for_receiving = purchases.filter(status='arrived').count()
+        purchase_ready_for_receiving = purchases.filter(status__in=PURCHASE_READY_STATUSES).count()
 
         return {
             'sales': {
@@ -393,7 +399,7 @@ class DashboardView(APIView):
         today = timezone.localdate()
         month_start, month_end = current_month_range()
 
-        ready_for_receiving = Purchase.objects.filter(status='arrived').count()
+        ready_for_receiving = Purchase.objects.filter(status__in=PURCHASE_READY_STATUSES).count()
         warehouse_queue = Sale.objects.filter(status='confirmed').count()
         pickup_payment_waiting = Sale.objects.filter(
             delivery_responsible_type='pickup',
@@ -488,7 +494,7 @@ class DashboardView(APIView):
         return {
             'sales_warehouse_queue': Sale.objects.filter(status='confirmed').count(),
             'sales_payment_review': Sale.objects.filter(status='payment_pending').count(),
-            'purchase_ready_for_receiving': Purchase.objects.filter(status='arrived').count(),
+            'purchase_ready_for_receiving': Purchase.objects.filter(status__in=PURCHASE_READY_STATUSES).count(),
             'purchase_assign_driver': Purchase.objects.filter(status='confirmed').count(),
             'today_sales_total': serialize_decimal(aggregate_money(Sale.objects.filter(date=timezone.localdate()), 'total_amount')),
             'month_sales_total': serialize_decimal(aggregate_money(Sale.objects.filter(date__range=current_month_range()), 'total_amount')),
@@ -560,7 +566,8 @@ class DashboardReportView(APIView):
                 'id': sale.id,
                 'number': sale.number,
                 'date': str(sale.date),
-                'customer_name': sale.customer.name,
+                'customer_name': sale.customer.name if sale.customer_id else 'Розничный клиент',
+                'sale_type': sale.sale_type,
                 'total_amount': serialize_decimal(sale.total_amount),
                 'paid_amount': serialize_decimal(sale.paid_amount),
                 'balance': serialize_decimal(sale.balance),
@@ -651,7 +658,8 @@ class SalesReportView(APIView):
                 'id': sale.id,
                 'number': sale.number,
                 'date': str(sale.date),
-                'customer_name': sale.customer.name,
+                'customer_name': sale.customer.name if sale.customer_id else 'Розничный клиент',
+                'sale_type': sale.sale_type,
                 'warehouse_name': sale.warehouse.name,
                 'status': sale.status,
                 'total_amount': serialize_decimal(sale.total_amount),

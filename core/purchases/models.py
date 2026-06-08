@@ -23,6 +23,7 @@ class Purchase(models.Model):
         ('cash', 'Наличные'),
         ('credit', 'Кредит'),
     ]
+    READY_FOR_RECEIVING_STATUSES = ('confirmed', 'assigned', 'in_transit', 'arrived')
 
     number = models.CharField('Номер', max_length=50, unique=True)
     date = models.DateField('Дата')
@@ -98,8 +99,11 @@ class Purchase(models.Model):
         if not self.number:
             last_purchase = Purchase.objects.filter(company=self.company).order_by('-id').first()
             if last_purchase and last_purchase.number.startswith('P-'):
-                last_number = int(last_purchase.number.split('-')[1])
-                self.number = f'P-{last_number + 1:06d}'
+                try:
+                    last_number = int(last_purchase.number.split('-')[1])
+                    self.number = f'P-{last_number + 1:06d}'
+                except (IndexError, ValueError):
+                    self.number = 'P-000001'
             else:
                 self.number = 'P-000001'
         super().save(*args, **kwargs)
@@ -127,6 +131,7 @@ class Purchase(models.Model):
         from warehouses.models import Stock, StockMovement
 
         accepted_quantities = accepted_quantities or {}
+        return_items = []
 
         with transaction.atomic():
             received_total = Decimal('0')
@@ -137,6 +142,8 @@ class Purchase(models.Model):
                 item.accepted_quantity = accepted_quantity
                 item.returned_quantity = returned_quantity
                 item.save(update_fields=['accepted_quantity', 'returned_quantity'])
+                if returned_quantity > 0:
+                    return_items.append((item, returned_quantity))
 
                 received_total += accepted_quantity * item.price
                 if accepted_quantity <= 0:
@@ -156,7 +163,7 @@ class Purchase(models.Model):
                     quantity=accepted_quantity,
                     reference_type='purchase_receipt',
                     reference_id=self.id,
-                    note=f'Приемка закупки {self.number}',
+                    note=f'??????? ??????? {self.number}',
                     created_by=user
                 )
 
@@ -164,10 +171,30 @@ class Purchase(models.Model):
             self.status = 'received'
             self.received_by = user
             self.received_at = timezone.now()
+            if not self.arrived_at:
+                self.arrived_at = self.received_at
             if note:
                 self.warehouse_note = note
-            self.save(update_fields=['total_amount', 'status', 'received_by', 'received_at', 'warehouse_note'])
+            self.save(update_fields=['total_amount', 'status', 'received_by', 'received_at', 'arrived_at', 'warehouse_note'])
 
+            if return_items:
+                supplier_return = SupplierReturn.objects.create(
+                    date=self.date,
+                    company=self.company,
+                    supplier=self.supplier,
+                    warehouse=self.warehouse,
+                    note=(note or f'??????????? ?? ??????? ??????? {self.number}').strip(),
+                    created_by=user,
+                )
+                for purchase_item, returned_quantity in return_items:
+                    SupplierReturnItem.objects.create(
+                        supplier_return=supplier_return,
+                        product=purchase_item.product,
+                        quantity=returned_quantity,
+                        price=purchase_item.price,
+                        reason=f'??????? ?? ??????? ??????? {self.number}',
+                    )
+                supplier_return.calculate_total()
     @property
     def balance(self):
         return self.total_amount - self.paid_amount

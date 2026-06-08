@@ -166,8 +166,10 @@ class SaleSerializer(serializers.ModelSerializer):
     """Serializer for sale model."""
     items = PackageAwareSaleItemSerializer(many=True, read_only=False, required=False)
     customer_name = serializers.SerializerMethodField()
+    customer_phone = serializers.SerializerMethodField()
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
+    sale_type_display = serializers.CharField(source='get_sale_type_display', read_only=True)
     price_type_display = serializers.CharField(source='get_price_type_display', read_only=True)
     delivery_responsible_type_display = serializers.CharField(source='get_delivery_responsible_type_display', read_only=True)
     assigned_agent_name = serializers.CharField(source='assigned_agent.get_full_name', read_only=True)
@@ -186,7 +188,9 @@ class SaleSerializer(serializers.ModelSerializer):
         model = Sale
         fields = (
             'id', 'number', 'date', 'company', 'customer', 'customer_name',
+            'customer_phone', 'retail_customer_name', 'retail_customer_phone',
             'warehouse', 'warehouse_name', 'status', 'status_display',
+            'sale_type', 'sale_type_display',
             'payment_type', 'on_credit', 'price_type', 'price_type_display',
             'delivery_responsible_type', 'delivery_responsible_type_display',
             'assigned_agent', 'assigned_agent_name', 'assigned_driver',
@@ -217,7 +221,14 @@ class SaleSerializer(serializers.ModelSerializer):
         }
 
     def get_customer_name(self, obj):
-        return obj.customer.name if obj.customer else ''
+        if obj.customer:
+            return obj.customer.name
+        return obj.retail_customer_name or ''
+
+    def get_customer_phone(self, obj):
+        if obj.customer:
+            return obj.customer.phone
+        return obj.retail_customer_phone or ''
 
     def validate_assigned_agent(self, value):
         if value and value.role != 'agent':
@@ -229,10 +240,30 @@ class SaleSerializer(serializers.ModelSerializer):
         is_manager = bool(request and request.user.role in {'super_admin', 'company_admin', 'manager'})
         is_agent = bool(request and request.user.role == 'agent')
         delivery_type = attrs.get('delivery_responsible_type', getattr(self.instance, 'delivery_responsible_type', 'agent'))
+        sale_type = attrs.get('sale_type', getattr(self.instance, 'sale_type', 'wholesale'))
         assigned_agent = attrs.get('assigned_agent', getattr(self.instance, 'assigned_agent', None))
         customer = attrs.get('customer', getattr(self.instance, 'customer', None))
         warehouse = attrs.get('warehouse', getattr(self.instance, 'warehouse', None))
         items_data = attrs.get('items')
+
+        if sale_type == 'retail':
+            attrs['customer'] = None
+            attrs['on_credit'] = False
+            attrs['delivery_responsible_type'] = 'pickup'
+            attrs['assigned_agent'] = None
+            if not str(attrs.get('retail_customer_name', getattr(self.instance, 'retail_customer_name', '')) or '').strip():
+                raise serializers.ValidationError({'retail_customer_name': 'Для розничной продажи укажите имя клиента.'})
+            if 'assigned_driver' in attrs:
+                attrs['assigned_driver'] = None
+        elif not customer and request and request.method != 'PATCH':
+            raise serializers.ValidationError({'customer': 'Для оптовой продажи выберите клиента или укажите sale_type=retail.'})
+        elif sale_type != 'retail':
+            attrs['retail_customer_name'] = ''
+            attrs['retail_customer_phone'] = ''
+
+        delivery_type = attrs.get('delivery_responsible_type', delivery_type)
+        customer = attrs.get('customer', customer)
+        assigned_agent = attrs.get('assigned_agent', assigned_agent)
 
         if delivery_type == 'agent':
             if is_agent and not assigned_agent:
@@ -319,8 +350,10 @@ class SaleSerializer(serializers.ModelSerializer):
 class SaleListSerializer(serializers.ModelSerializer):
     """Simplified serializer for sale list."""
     customer_name = serializers.SerializerMethodField()
+    customer_phone = serializers.SerializerMethodField()
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
+    sale_type_display = serializers.CharField(source='get_sale_type_display', read_only=True)
     price_type_display = serializers.CharField(source='get_price_type_display', read_only=True)
     delivery_responsible_type_display = serializers.CharField(source='get_delivery_responsible_type_display', read_only=True)
     assigned_agent_name = serializers.CharField(source='assigned_agent.get_full_name', read_only=True)
@@ -336,7 +369,8 @@ class SaleListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Sale
         fields = (
-            'id', 'number', 'date', 'customer_name', 'warehouse_name', 'status', 'status_display',
+            'id', 'number', 'date', 'customer_name', 'customer_phone', 'warehouse_name', 'status', 'status_display',
+            'sale_type', 'sale_type_display',
             'payment_type', 'on_credit', 'price_type', 'price_type_display',
             'delivery_responsible_type', 'delivery_responsible_type_display',
             'assigned_agent_name', 'delivery_status',
@@ -347,7 +381,14 @@ class SaleListSerializer(serializers.ModelSerializer):
         )
 
     def get_customer_name(self, obj):
-        return obj.customer.name if obj.customer else ''
+        if obj.customer:
+            return obj.customer.name
+        return obj.retail_customer_name or ''
+
+    def get_customer_phone(self, obj):
+        if obj.customer:
+            return obj.customer.phone
+        return obj.retail_customer_phone or ''
 
 
 class SaleDeliveryStatusSerializer(serializers.Serializer):
@@ -635,7 +676,7 @@ class SaleInvoiceSerializer(serializers.ModelSerializer):
     counterparty_label = serializers.SerializerMethodField()
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     company = InvoiceCompanySerializer(read_only=True)
-    counterparty = InvoiceCounterpartySerializer(source='customer', read_only=True)
+    counterparty = serializers.SerializerMethodField()
     warehouse = InvoiceWarehouseSerializer(read_only=True)
     items = SaleInvoiceItemSerializer(many=True, read_only=True)
     balance = serializers.ReadOnlyField()
@@ -661,6 +702,22 @@ class SaleInvoiceSerializer(serializers.ModelSerializer):
 
     def get_counterparty_label(self, obj):
         return 'Р С™Р В»Р С‘Р ВµР Р…РЎвЂљ'
+
+    def get_counterparty(self, obj):
+        if obj.customer:
+            return InvoiceCounterpartySerializer(obj.customer).data
+        if obj.sale_type == 'retail':
+            return {
+                'id': None,
+                'name': obj.retail_customer_name or 'Розничный клиент',
+                'legal_name': '',
+                'inn': '',
+                'contact_person': '',
+                'phone': obj.retail_customer_phone or '',
+                'email': '',
+                'address': '',
+            }
+        return None
 
     def get_generated_at(self, obj):
         return timezone.localtime(timezone.now())

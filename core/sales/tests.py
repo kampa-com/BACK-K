@@ -199,6 +199,9 @@ class RetailBarcodeSaleApiTests(APITestCase):
     def test_retail_sale_can_be_created_without_customer(self):
         payload = {
             'date': '2026-05-16',
+            'sale_type': 'retail',
+            'retail_customer_name': 'Жылдыз',
+            'retail_customer_phone': '+996700112233',
             'warehouse': self.warehouse.id,
             'payment_type': 'cash',
             'delivery_responsible_type': 'pickup',
@@ -214,8 +217,108 @@ class RetailBarcodeSaleApiTests(APITestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertIsNone(response.data['customer'])
-        self.assertEqual(response.data['customer_name'], '')
+        self.assertEqual(response.data['customer_name'], 'Жылдыз')
+        self.assertEqual(response.data['customer_phone'], '+996700112233')
+        self.assertEqual(response.data['sale_type'], 'retail')
+        self.assertEqual(response.data['delivery_responsible_type'], 'pickup')
+        self.assertFalse(response.data['on_credit'])
         self.assertEqual(response.data['total_amount'], '96.00')
+
+    def test_retail_sale_requires_manual_customer_name(self):
+        payload = {
+            'date': '2026-05-16',
+            'sale_type': 'retail',
+            'retail_customer_phone': '+996700112233',
+            'warehouse': self.warehouse.id,
+            'payment_type': 'cash',
+            'delivery_responsible_type': 'pickup',
+            'items': [
+                {
+                    'product_barcode': self.product.barcode,
+                    'quantity': '0.20',
+                }
+            ]
+        }
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('retail_customer_name', response.data)
+
+    def test_wholesale_sale_requires_customer(self):
+        payload = {
+            'date': '2026-05-16',
+            'warehouse': self.warehouse.id,
+            'payment_type': 'cash',
+            'delivery_responsible_type': 'pickup',
+            'items': [
+                {
+                    'product_barcode': self.product.barcode,
+                    'quantity': '0.20',
+                }
+            ]
+        }
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('customer', response.data)
+
+    def test_retail_sale_forces_pickup_and_clears_credit(self):
+        payload = {
+            'date': '2026-05-16',
+            'sale_type': 'retail',
+            'retail_customer_name': 'Айбек',
+            'retail_customer_phone': '+996555101010',
+            'customer': self.customer.id,
+            'warehouse': self.warehouse.id,
+            'payment_type': 'cash',
+            'delivery_responsible_type': 'agent',
+            'on_credit': True,
+            'items': [
+                {
+                    'product': self.product.id,
+                    'quantity': '1.00',
+                }
+            ]
+        }
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['sale_type'], 'retail')
+        self.assertEqual(response.data['delivery_responsible_type'], 'pickup')
+        self.assertIsNone(response.data['customer'])
+        self.assertEqual(response.data['customer_name'], 'Айбек')
+        self.assertEqual(response.data['customer_phone'], '+996555101010')
+        self.assertFalse(response.data['on_credit'])
+
+    def test_sales_list_can_filter_by_sale_type(self):
+        Sale.objects.create(
+            date=date(2026, 5, 16),
+            company=self.company,
+            customer=self.customer,
+            warehouse=self.warehouse,
+            created_by=self.user,
+            sale_type='wholesale',
+        )
+        Sale.objects.create(
+            date=date(2026, 5, 17),
+            company=self.company,
+            warehouse=self.warehouse,
+            created_by=self.user,
+            sale_type='retail',
+            retail_customer_name='Розница',
+            delivery_responsible_type='pickup',
+        )
+
+        response = self.client.get('/api/v1/sales/?sale_type=retail')
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.data['results'] if isinstance(response.data, dict) else response.data
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['sale_type'], 'retail')
+        self.assertEqual(rows[0]['customer_name'], 'Розница')
 
     def test_sale_creation_blocks_when_stock_is_insufficient(self):
         payload = {
