@@ -114,6 +114,7 @@ class Sale(models.Model):
         verbose_name='Выгрузил'
     )
     payment_marked_at = models.DateTimeField('Дата отметки оплаты', null=True, blank=True)
+    payment_marked_amount = models.DecimalField('Сумма, указанная при отметке оплаты', max_digits=12, decimal_places=2, null=True, blank=True)
     payment_marked_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -260,6 +261,7 @@ class Sale(models.Model):
             self.delivery_checked_at = None
             self.delivery_confirmed_by = None
             self.payment_marked_at = None
+            self.payment_marked_amount = None
             self.payment_marked_by = None
             self.payment_reviewed_at = None
             self.payment_reviewed_by = None
@@ -274,6 +276,7 @@ class Sale(models.Model):
                 'delivery_checked_at',
                 'delivery_confirmed_by',
                 'payment_marked_at',
+                'payment_marked_amount',
                 'payment_marked_by',
                 'payment_reviewed_at',
                 'payment_reviewed_by',

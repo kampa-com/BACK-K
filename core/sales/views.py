@@ -17,6 +17,7 @@ from sales.serializers import (
     SaleReturnSerializer,
     SaleReturnListSerializer,
     SaleDeliveryStatusSerializer,
+    SaleMarkPaidSerializer,
     SalePaymentReviewSerializer,
     SaleExpenseSerializer,
     validate_sale_stock_availability,
@@ -308,12 +309,18 @@ class SaleViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Отметить оплату может ответственный за доставку, склад или менеджер.'}, status=status.HTTP_403_FORBIDDEN)
 
         from django.utils import timezone
+        serializer = SaleMarkPaidSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        marked_amount = serializer.validated_data.get('amount', sale.total_amount)
+        if marked_amount > sale.total_amount:
+            return Response({'amount': 'Сумма оплаты не может быть больше суммы продажи.'}, status=status.HTTP_400_BAD_REQUEST)
 
         sale.status = 'payment_pending'
         sale.payment_marked_at = timezone.now()
+        sale.payment_marked_amount = marked_amount
         sale.payment_marked_by = request.user
         sale.payment_rejection_note = ''
-        sale.save(update_fields=['status', 'payment_marked_at', 'payment_marked_by', 'payment_rejection_note', 'updated_at'])
+        sale.save(update_fields=['status', 'payment_marked_at', 'payment_marked_amount', 'payment_marked_by', 'payment_rejection_note', 'updated_at'])
         return Response(SaleSerializer(sale, context={'request': request}).data)
 
     @action(detail=True, methods=['post'])
@@ -328,7 +335,7 @@ class SaleViewSet(viewsets.ModelViewSet):
         from django.utils import timezone
 
         sale.status = 'completed'
-        sale.paid_amount = sale.total_amount
+        sale.paid_amount = sale.payment_marked_amount or sale.total_amount
         sale.payment_reviewed_at = timezone.now()
         sale.payment_reviewed_by = request.user
         sale.payment_rejection_note = ''

@@ -7,8 +7,8 @@ from django.utils import timezone
 from accounts.models import User
 from companies.models import Company
 from counterparties.models import Supplier
-from products.models import Product
-from purchases.models import Purchase, PurchaseItem, SupplierReturn
+from products.models import Product, ProductPackage
+from purchases.models import Purchase, PurchaseItem, PurchaseItemPackage, SupplierReturn
 from warehouses.models import Warehouse, Stock
 
 
@@ -90,6 +90,66 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertEqual(response.data['total_amount'], '30.00')
         self.assertEqual(len(response.data['items']), 1)
         self.assertEqual(response.data['items'][0]['product_name'], self.product.name)
+
+    def test_purchase_can_be_created_with_package_quantity(self):
+        package = ProductPackage.objects.create(
+            product=self.product,
+            name='Коробка',
+            code='box',
+            units_count=Decimal('12.00'),
+            purchase_price=Decimal('960.00'),
+        )
+        response = self.client.post(
+            '/api/v1/purchases/',
+            {
+                'date': '2026-05-16',
+                'supplier': self.supplier.id,
+                'warehouse': self.warehouse.id,
+                'payment_type': 'cash',
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'package': package.id,
+                        'package_quantity': '2.00',
+                    }
+                ],
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['items'][0]['package_id'], package.id)
+        self.assertEqual(response.data['items'][0]['package_name'], 'Коробка')
+        self.assertEqual(response.data['items'][0]['package_quantity'], '2.00')
+        self.assertEqual(response.data['items'][0]['quantity'], '24.00')
+        self.assertEqual(response.data['total_amount'], '1920.00')
+
+    def test_purchase_invoice_returns_package_fields(self):
+        package = ProductPackage.objects.create(
+            product=self.product,
+            name='Паллета',
+            code='pallet',
+            units_count=Decimal('8.00'),
+            purchase_price=Decimal('560.00'),
+        )
+        purchase_item = self.purchase.items.first()
+        purchase_item.quantity = Decimal('8.00')
+        purchase_item.price = Decimal('70.00')
+        purchase_item.save(update_fields=['quantity', 'price'])
+        PurchaseItemPackage.objects.create(
+            purchase_item=purchase_item,
+            package=package,
+            package_quantity=Decimal('1.00'),
+        )
+        self.purchase.calculate_total()
+
+        response = self.client.get(f'/api/v1/purchases/{self.purchase.id}/invoice/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['items'][0]['package_name'], 'Паллета')
+        self.assertEqual(response.data['items'][0]['package_quantity'], '1.00')
+        self.assertEqual(Decimal(response.data['items'][0]['package_units_count']), Decimal('8.00'))
+        self.assertEqual(Decimal(response.data['items'][0]['package_price']), Decimal('560.00'))
 
     def test_driver_cannot_open_purchase_invoice_anymore(self):
         self.client.force_authenticate(self.driver)
@@ -251,6 +311,87 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertEqual(supplier_return.total_amount, Decimal('20.00'))
         self.assertEqual(supplier_return.items.count(), 1)
         self.assertEqual(supplier_return.items.first().quantity, Decimal('2.00'))
+
+    def test_manager_can_edit_received_purchase_with_safe_stock_rollback(self):
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        self.client.force_authenticate(self.warehouse_worker)
+        self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/receive/',
+            {
+                'note': 'One item accepted, rest returned',
+                'items': [
+                    {'item_id': self.purchase_item.id, 'accepted_quantity': '1.00'}
+                ],
+            },
+            format='json'
+        )
+
+        self.client.force_authenticate(self.manager)
+        update_response = self.client.patch(
+            f'/api/v1/purchases/{self.purchase.id}/',
+            {
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '5.00',
+                        'price': '10.00',
+                    }
+                ],
+            },
+            format='json'
+        )
+
+        self.assertEqual(update_response.status_code, 200)
+        self.purchase.refresh_from_db()
+        self.supplier.refresh_from_db()
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+
+        self.assertEqual(self.purchase.status, 'arrived')
+        self.assertEqual(self.purchase.total_amount, Decimal('50.00'))
+        self.assertEqual(stock.quantity, Decimal('0.00'))
+        self.assertEqual(self.supplier.balance, Decimal('50.00'))
+        self.assertEqual(self.purchase.items.count(), 1)
+        self.assertFalse(SupplierReturn.objects.filter(
+            supplier=self.supplier,
+            warehouse=self.warehouse,
+            status='draft',
+            note__startswith='[auto_purchase_return]',
+        ).exists())
+
+    def test_manager_can_delete_received_purchase_with_safe_stock_rollback(self):
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        self.client.force_authenticate(self.warehouse_worker)
+        self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/receive/',
+            {'note': 'Accepted on warehouse'},
+            format='json'
+        )
+
+        self.client.force_authenticate(self.manager)
+        delete_response = self.client.delete(f'/api/v1/purchases/{self.purchase.id}/')
+
+        self.assertEqual(delete_response.status_code, 204)
+        self.supplier.refresh_from_db()
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        self.assertEqual(stock.quantity, Decimal('0.00'))
+        self.assertEqual(self.supplier.balance, Decimal('0.00'))
+        self.assertFalse(Purchase.objects.filter(id=self.purchase.id).exists())
+
+    def test_cancelling_purchase_clears_supplier_debt(self):
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        self.supplier.refresh_from_db()
+        self.assertEqual(self.supplier.balance, Decimal('30.00'))
+
+        response = self.client.post(f'/api/v1/purchases/{self.purchase.id}/cancel/')
+
+        self.assertEqual(response.status_code, 200)
+        self.purchase.refresh_from_db()
+        self.supplier.refresh_from_db()
+        self.assertEqual(self.purchase.status, 'cancelled')
+        self.assertEqual(self.supplier.balance, Decimal('0.00'))
 
     def test_receive_rejects_quantity_above_purchase_item_quantity(self):
         self.purchase.status = 'confirmed'

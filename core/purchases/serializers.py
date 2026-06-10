@@ -2,7 +2,8 @@ from rest_framework import serializers
 from django.utils import timezone
 
 from companies.utils import get_default_company
-from purchases.models import Purchase, PurchaseItem, SupplierReturn, SupplierReturnItem
+from products.models import ProductPackage
+from purchases.models import Purchase, PurchaseItem, PurchaseItemPackage, SupplierReturn, SupplierReturnItem
 
 
 SUPPLIER_DRIVER_PREFIX = '[supplier_driver]'
@@ -67,11 +68,76 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
             'returned_quantity', 'price', 'total'
         )
         read_only_fields = ('id', 'purchase', 'accepted_quantity', 'returned_quantity')
+        extra_kwargs = {
+            'price': {'required': False},
+        }
+
+
+class PackageAwarePurchaseItemSerializer(PurchaseItemSerializer):
+    package = serializers.PrimaryKeyRelatedField(
+        queryset=ProductPackage.objects.filter(is_active=True),
+        required=False,
+        allow_null=True,
+        write_only=True,
+    )
+    package_id = serializers.IntegerField(source='package_selection.package_id', read_only=True)
+    package_name = serializers.CharField(source='package_selection.package.name', read_only=True)
+    package_quantity = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True)
+    package_units_count = serializers.DecimalField(
+        source='package_selection.package.units_count',
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    package_price = serializers.SerializerMethodField()
+
+    class Meta(PurchaseItemSerializer.Meta):
+        fields = PurchaseItemSerializer.Meta.fields + (
+            'package', 'package_id', 'package_name', 'package_quantity',
+            'package_units_count', 'package_price'
+        )
+        extra_kwargs = {
+            **PurchaseItemSerializer.Meta.extra_kwargs,
+            'quantity': {'required': False},
+        }
+
+    def validate(self, attrs):
+        package = attrs.get('package')
+        package_quantity = attrs.get('package_quantity')
+
+        product = attrs.get('product')
+        if not product:
+            raise serializers.ValidationError({'product': 'Укажите товар.'})
+
+        quantity = attrs.get('quantity')
+        if package:
+            if package.product_id != product.id:
+                raise serializers.ValidationError({'package': 'Выбранная упаковка не принадлежит товару.'})
+            if package_quantity is None or package_quantity <= 0:
+                raise serializers.ValidationError({'package_quantity': 'Количество упаковок должно быть больше нуля.'})
+            attrs['quantity'] = package.units_count * package_quantity
+        elif quantity is None or quantity <= 0:
+            raise serializers.ValidationError({'quantity': 'Количество должно быть больше нуля.'})
+
+        return attrs
+
+    def get_package_price(self, obj):
+        selection = getattr(obj, 'package_selection', None)
+        if not selection:
+            return None
+        return obj.price * selection.package.units_count
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        selection = getattr(instance, 'package_selection', None)
+        if selection:
+            data['package_quantity'] = f'{selection.package_quantity:.2f}'
+        return data
 
 
 class PurchaseSerializer(serializers.ModelSerializer):
     """Serializer for purchase model."""
-    items = PurchaseItemSerializer(many=True, read_only=False, required=False)
+    items = PackageAwarePurchaseItemSerializer(many=True, read_only=False, required=False)
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
@@ -133,7 +199,17 @@ class PurchaseSerializer(serializers.ModelSerializer):
         purchase = Purchase.objects.create(**validated_data)
 
         for item_data in items_data:
-            PurchaseItem.objects.create(purchase=purchase, **item_data)
+            package = item_data.pop('package', None)
+            package_quantity = item_data.pop('package_quantity', None)
+            if item_data.get('price') is None:
+                item_data['price'] = package.purchase_price / package.units_count if package else item_data['product'].purchase_price
+            purchase_item = PurchaseItem.objects.create(purchase=purchase, **item_data)
+            if package:
+                PurchaseItemPackage.objects.create(
+                    purchase_item=purchase_item,
+                    package=package,
+                    package_quantity=package_quantity,
+                )
 
         purchase.calculate_total()
         return purchase
@@ -141,6 +217,12 @@ class PurchaseSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         items_data = validated_data.pop('items', None)
         validated_data.pop('use_driver', False)
+        user = self.context['request'].user
+
+        warehouse_will_change = 'warehouse' in validated_data and validated_data.get('warehouse') != instance.warehouse
+        stock_affecting_update = items_data is not None or warehouse_will_change
+        if instance.status == 'received' and stock_affecting_update:
+            instance.rollback_received_state(user, target_status='arrived' if instance.arrived_at else 'confirmed')
 
         if 'assigned_driver' in validated_data and validated_data.get('assigned_driver') and not instance.assigned_at:
             validated_data['assigned_at'] = timezone.now()
@@ -152,7 +234,17 @@ class PurchaseSerializer(serializers.ModelSerializer):
         if items_data is not None:
             instance.items.all().delete()
             for item_data in items_data:
-                PurchaseItem.objects.create(purchase=instance, **item_data)
+                package = item_data.pop('package', None)
+                package_quantity = item_data.pop('package_quantity', None)
+                if item_data.get('price') is None:
+                    item_data['price'] = package.purchase_price / package.units_count if package else item_data['product'].purchase_price
+                purchase_item = PurchaseItem.objects.create(purchase=instance, **item_data)
+                if package:
+                    PurchaseItemPackage.objects.create(
+                        purchase_item=purchase_item,
+                        package=package,
+                        package_quantity=package_quantity,
+                    )
             instance.calculate_total()
 
         return instance
@@ -166,7 +258,7 @@ class PurchaseListSerializer(serializers.ModelSerializer):
     assigned_driver_name = serializers.CharField(source='assigned_driver.get_full_name', read_only=True)
     supplier_driver_name = serializers.SerializerMethodField()
     delivery_driver_name = serializers.SerializerMethodField()
-    items = PurchaseItemSerializer(many=True, read_only=True)
+    items = PackageAwarePurchaseItemSerializer(many=True, read_only=True)
     balance = serializers.ReadOnlyField()
 
     class Meta:
@@ -289,15 +381,37 @@ class PurchaseInvoiceItemSerializer(serializers.ModelSerializer):
     barcode = serializers.CharField(source='product.barcode', read_only=True)
     unit = serializers.CharField(source='product.unit', read_only=True)
     unit_display = serializers.CharField(source='product.get_unit_display', read_only=True)
+    package_name = serializers.CharField(source='package_selection.package.name', read_only=True)
+    package_quantity = serializers.SerializerMethodField()
+    package_units_count = serializers.DecimalField(
+        source='package_selection.package.units_count',
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    package_price = serializers.SerializerMethodField()
     total = serializers.ReadOnlyField()
 
     class Meta:
         model = PurchaseItem
         fields = (
             'id', 'product_id', 'product_name', 'sku', 'barcode',
-            'unit', 'unit_display', 'quantity', 'accepted_quantity',
+            'unit', 'unit_display', 'package_name', 'package_quantity',
+            'package_units_count', 'package_price', 'quantity', 'accepted_quantity',
             'returned_quantity', 'price', 'total'
         )
+
+    def get_package_quantity(self, obj):
+        selection = getattr(obj, 'package_selection', None)
+        if not selection:
+            return None
+        return f'{selection.package_quantity:.2f}'
+
+    def get_package_price(self, obj):
+        selection = getattr(obj, 'package_selection', None)
+        if not selection:
+            return None
+        return obj.price * selection.package.units_count
 
 
 class PurchaseInvoiceSerializer(serializers.ModelSerializer):

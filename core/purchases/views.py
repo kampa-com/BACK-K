@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.core.exceptions import ValidationError
+from django.db.models.deletion import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
 from django.utils import timezone
 from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
@@ -49,7 +50,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         queryset = Purchase.objects.select_related(
             'supplier', 'warehouse', 'company', 'created_by', 'assigned_driver', 'received_by'
-        ).prefetch_related('items__product')
+        ).prefetch_related('items__product', 'items__package_selection__package')
         if self.request.user.role == 'driver':
             return queryset.filter(assigned_driver=self.request.user)
         return queryset
@@ -75,6 +76,28 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         if request.user.role not in MANAGER_ROLES:
             return Response({'detail': 'Изменять закупки может только менеджер'}, status=status.HTTP_403_FORBIDDEN)
         return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Удалять закупки может только менеджер'}, status=status.HTTP_403_FORBIDDEN)
+
+        purchase = self.get_object()
+        try:
+            if purchase.status == 'received':
+                purchase.rollback_received_state(
+                    request.user,
+                    target_status='arrived' if purchase.arrived_at else 'confirmed',
+                )
+            self.perform_destroy(purchase)
+        except ValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, 'message_dict') else exc.messages
+            return Response({'detail': detail}, status=status.HTTP_400_BAD_REQUEST)
+        except ProtectedError:
+            return Response(
+                {'detail': 'Нельзя удалить закупку, пока с ней связаны платежи или другие защищенные документы.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=['post'])
     def confirm(self, request, pk=None):

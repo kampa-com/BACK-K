@@ -32,8 +32,8 @@ def validate_sale_stock_availability(warehouse, items_data):
         if requested_quantity > available_quantity:
             product = stock.product if stock else Product.objects.get(pk=product_id)
             errors[str(product_id)] = (
-                f'РќРµРґРѕСЃС‚Р°С‚РѕС‡РЅРѕ РѕСЃС‚Р°С‚РєР° РґР»СЏ С‚РѕРІР°СЂР° "{product.name}". '
-                f'Р”РѕСЃС‚СѓРїРЅРѕ: {available_quantity:.2f}, С‚СЂРµР±СѓРµС‚СЃСЏ: {requested_quantity:.2f}.'
+                f'Недостаточно остатка для товара "{product.name}". '
+                f'Доступно: {available_quantity:.2f}, требуется: {requested_quantity:.2f}.'
             )
 
     if errors:
@@ -75,33 +75,33 @@ class SaleItemSerializer(serializers.ModelSerializer):
 
         if not product and not barcode:
             raise serializers.ValidationError({
-                'product': 'Р Р€Р С”Р В°Р В¶Р С‘РЎвЂљР Вµ РЎвЂљР С•Р Р†Р В°РЎР‚ Р С‘Р В»Р С‘ РЎв‚¬РЎвЂљРЎР‚Р С‘РЎвЂ¦-Р С”Р С•Р Т‘.'
+                'product': 'Укажите товар или штрих-код.'
             })
 
         if barcode:
             barcode_product = Product.objects.filter(barcode=barcode, is_active=True).first()
             if not barcode_product:
                 raise serializers.ValidationError({
-                    'product_barcode': 'Р СћР С•Р Р†Р В°РЎР‚ РЎРѓ РЎвЂљР В°Р С”Р С‘Р С РЎв‚¬РЎвЂљРЎР‚Р С‘РЎвЂ¦-Р С”Р С•Р Т‘Р С•Р С Р Р…Р Вµ Р Р…Р В°Р в„–Р Т‘Р ВµР Р….'
+                    'product_barcode': 'Товар с таким штрих-кодом не найден.'
                 })
 
             if product and product != barcode_product:
                 raise serializers.ValidationError({
-                    'product_barcode': 'Р РЃРЎвЂљРЎР‚Р С‘РЎвЂ¦-Р С”Р С•Р Т‘ Р Р…Р Вµ РЎРѓР С•Р С•РЎвЂљР Р†Р ВµРЎвЂљРЎРѓРЎвЂљР Р†РЎС“Р ВµРЎвЂљ Р Р†РЎвЂ№Р В±РЎР‚Р В°Р Р…Р Р…Р С•Р СРЎС“ РЎвЂљР С•Р Р†Р В°РЎР‚РЎС“.'
+                    'product_barcode': 'Штрих-код не соответствует выбранному товару.'
                 })
 
             product = barcode_product
 
         if product and not product.is_active:
             raise serializers.ValidationError({
-                'product': 'Р СњР ВµР В»РЎРЉР В·РЎРЏ Р С—РЎР‚Р С•Р Т‘Р В°Р Р†Р В°РЎвЂљРЎРЉ Р Р…Р ВµР В°Р С”РЎвЂљР С‘Р Р†Р Р…РЎвЂ№Р в„– РЎвЂљР С•Р Р†Р В°РЎР‚.'
+                'product': 'Нельзя продавать неактивный товар.'
             })
 
         attrs['product'] = product
 
         if attrs.get('quantity') is not None and attrs['quantity'] <= 0:
             raise serializers.ValidationError({
-                'quantity': 'Р С™Р С•Р В»Р С‘РЎвЂЎР ВµРЎРѓРЎвЂљР Р†Р С• Р Т‘Р С•Р В»Р В¶Р Р…Р С• Р В±РЎвЂ№РЎвЂљРЎРЉ Р В±Р С•Р В»РЎРЉРЎв‚¬Р Вµ Р Р…РЎС“Р В»РЎРЏ.'
+                'quantity': 'Количество должно быть больше нуля.'
             })
 
         return attrs
@@ -118,7 +118,7 @@ class PackageAwareSaleItemSerializer(SaleItemSerializer):
     package_name = serializers.CharField(source='package_selection.package.name', read_only=True)
     package_quantity = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True)
     package_units_count = serializers.DecimalField(source='package_selection.package.units_count', max_digits=12, decimal_places=2, read_only=True)
-    package_price = serializers.SerializerMethodField()
+    package_price = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True)
 
     class Meta(SaleItemSerializer.Meta):
         fields = SaleItemSerializer.Meta.fields + (
@@ -132,33 +132,33 @@ class PackageAwareSaleItemSerializer(SaleItemSerializer):
     def validate(self, attrs):
         package = attrs.get('package')
         package_quantity = attrs.get('package_quantity')
+        package_price = attrs.get('package_price')
 
         attrs = super().validate(attrs)
 
         if package:
             if package.product_id != attrs['product'].id:
                 raise serializers.ValidationError({
-                    'package': 'Р’С‹Р±СЂР°РЅРЅР°СЏ СѓРїР°РєРѕРІРєР° РЅРµ РїСЂРёРЅР°РґР»РµР¶РёС‚ С‚РѕРІР°СЂСѓ.'
+                    'package': 'Выбранная упаковка не принадлежит товару.'
                 })
             if package_quantity is None or package_quantity <= 0:
                 raise serializers.ValidationError({
-                    'package_quantity': 'РљРѕР»РёС‡РµСЃС‚РІРѕ СѓРїР°РєРѕРІРѕРє РґРѕР»Р¶РЅРѕ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ РЅСѓР»СЏ.'
+                    'package_quantity': 'Количество упаковок должно быть больше нуля.'
+                })
+            if package_price is not None and package_price <= 0:
+                raise serializers.ValidationError({
+                    'package_price': 'Цена упаковки должна быть больше нуля.'
                 })
             attrs['quantity'] = package.units_count * package_quantity
 
         return attrs
-
-    def get_package_price(self, obj):
-        selection = getattr(obj, 'package_selection', None)
-        if not selection:
-            return None
-        return obj.price * selection.package.units_count
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
         selection = getattr(instance, 'package_selection', None)
         if selection:
             data['package_quantity'] = f'{selection.package_quantity:.2f}'
+            data['package_price'] = f'{(instance.price * selection.package.units_count):.2f}'
         return data
 
 
@@ -199,7 +199,7 @@ class SaleSerializer(serializers.ModelSerializer):
             'delivery_checked_at', 'delivery_confirmed_by',
             'delivery_confirmed_by_name', 'delivery_note',
             'unloaded_at', 'unloaded_by', 'unloaded_by_name',
-            'payment_marked_at', 'payment_marked_by', 'payment_marked_by_name',
+            'payment_marked_at', 'payment_marked_amount', 'payment_marked_by', 'payment_marked_by_name',
             'payment_reviewed_at', 'payment_reviewed_by', 'payment_reviewed_by_name',
             'payment_rejection_note',
             'total_amount', 'paid_amount', 'balance', 'expenses_total',
@@ -211,7 +211,7 @@ class SaleSerializer(serializers.ModelSerializer):
             'delivery_checked_at', 'delivery_confirmed_by',
             'delivery_note', 'unloaded_at', 'unloaded_by',
             'assigned_driver',
-            'payment_marked_at', 'payment_marked_by',
+            'payment_marked_at', 'payment_marked_amount', 'payment_marked_by',
             'payment_reviewed_at', 'payment_reviewed_by',
             'payment_rejection_note', 'total_amount', 'paid_amount',
             'created_at', 'updated_at', 'created_by', 'company'
@@ -300,10 +300,11 @@ class SaleSerializer(serializers.ModelSerializer):
         for item_data in items_data:
             package = item_data.pop('package', None)
             package_quantity = item_data.pop('package_quantity', None)
+            package_price = item_data.pop('package_price', None)
             if item_data.get('price') is None:
                 if package:
-                    package_price = package.get_price_for_type(sale.price_type)
-                    item_data['price'] = package_price / package.units_count
+                    selected_package_price = package_price if package_price is not None else package.get_price_for_type(sale.price_type)
+                    item_data['price'] = selected_package_price / package.units_count
                 else:
                     item_data['price'] = item_data['product'].get_price_for_type(sale.price_type)
             sale_item = SaleItem.objects.create(sale=sale, **item_data)
@@ -329,10 +330,11 @@ class SaleSerializer(serializers.ModelSerializer):
             for item_data in items_data:
                 package = item_data.pop('package', None)
                 package_quantity = item_data.pop('package_quantity', None)
+                package_price = item_data.pop('package_price', None)
                 if item_data.get('price') is None:
                     if package:
-                        package_price = package.get_price_for_type(instance.price_type)
-                        item_data['price'] = package_price / package.units_count
+                        selected_package_price = package_price if package_price is not None else package.get_price_for_type(instance.price_type)
+                        item_data['price'] = selected_package_price / package.units_count
                     else:
                         item_data['price'] = item_data['product'].get_price_for_type(instance.price_type)
                 sale_item = SaleItem.objects.create(sale=instance, **item_data)
@@ -376,7 +378,7 @@ class SaleListSerializer(serializers.ModelSerializer):
             'assigned_agent_name', 'delivery_status',
             'delivery_status_display', 'total_amount', 'paid_amount', 'balance',
             'expenses_total', 'net_amount', 'unloaded_at', 'unloaded_by_name',
-            'payment_marked_at', 'payment_marked_by_name',
+            'payment_marked_at', 'payment_marked_amount', 'payment_marked_by_name',
             'payment_reviewed_at', 'payment_reviewed_by_name', 'items'
         )
 
@@ -400,6 +402,16 @@ class SaleDeliveryStatusSerializer(serializers.Serializer):
 class SalePaymentReviewSerializer(serializers.Serializer):
     """Serializer for admin payment review."""
     note = serializers.CharField(required=False, allow_blank=True)
+
+
+class SaleMarkPaidSerializer(serializers.Serializer):
+    """Serializer for payment amount entered by agent/manager."""
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Сумма оплаты должна быть больше нуля.')
+        return value
 
 
 class SaleExpenseSerializer(serializers.ModelSerializer):

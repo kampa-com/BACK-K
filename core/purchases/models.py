@@ -9,6 +9,7 @@ from django.utils import timezone
 
 class Purchase(models.Model):
     """Purchase document"""
+    AUTO_SUPPLIER_RETURN_PREFIX = '[auto_purchase_return]'
     STATUS_CHOICES = [
         ('draft', 'Черновик'),
         ('confirmed', 'Подтвержден'),
@@ -183,7 +184,7 @@ class Purchase(models.Model):
                     company=self.company,
                     supplier=self.supplier,
                     warehouse=self.warehouse,
-                    note=(note or f'??????????? ?? ??????? ??????? {self.number}').strip(),
+                    note=self.build_auto_supplier_return_note(note),
                     created_by=user,
                 )
                 for purchase_item, returned_quantity in return_items:
@@ -198,6 +199,78 @@ class Purchase(models.Model):
     @property
     def balance(self):
         return self.total_amount - self.paid_amount
+
+    def build_auto_supplier_return_note(self, note=''):
+        base_note = (note or '').strip()
+        marker = f'{self.AUTO_SUPPLIER_RETURN_PREFIX} purchase_id={self.id}'
+        return f'{marker}\n{base_note}'.strip()
+
+    def rollback_received_state(self, user, target_status='arrived'):
+        if self.status != 'received':
+            return
+
+        from warehouses.models import Stock, StockMovement
+
+        with transaction.atomic():
+            items = list(self.items.select_related('product').all())
+            for item in items:
+                rollback_quantity = item.accepted_quantity or Decimal('0.00')
+                if rollback_quantity <= 0:
+                    continue
+
+                stock = Stock.objects.select_for_update().filter(
+                    product=item.product,
+                    warehouse=self.warehouse,
+                ).first()
+                available_quantity = stock.available if stock else Decimal('0.00')
+                if not stock or available_quantity < rollback_quantity:
+                    raise ValidationError(
+                        f'Нельзя изменить или удалить закупку {self.number}: '
+                        f'на складе недостаточно свободного остатка для отката товара "{item.product.name}". '
+                        f'Доступно: {available_quantity}, требуется: {rollback_quantity}.'
+                    )
+
+            for item in items:
+                rollback_quantity = item.accepted_quantity or Decimal('0.00')
+                if rollback_quantity > 0:
+                    stock = Stock.objects.select_for_update().get(
+                        product=item.product,
+                        warehouse=self.warehouse,
+                    )
+                    stock.quantity -= rollback_quantity
+                    stock.save(update_fields=['quantity', 'updated_at'])
+
+                    StockMovement.objects.create(
+                        product=item.product,
+                        warehouse=self.warehouse,
+                        movement_type='out',
+                        quantity=rollback_quantity,
+                        reference_type='purchase_receipt_reversal',
+                        reference_id=self.id,
+                        note=f'Откат приемки закупки {self.number}',
+                        created_by=user,
+                    )
+
+                item.accepted_quantity = Decimal('0.00')
+                item.returned_quantity = Decimal('0.00')
+                item.save(update_fields=['accepted_quantity', 'returned_quantity'])
+
+            self._delete_auto_supplier_returns()
+
+            self.status = target_status
+            self.received_by = None
+            self.received_at = None
+            self.save(update_fields=['status', 'received_by', 'received_at'])
+
+    def _delete_auto_supplier_returns(self):
+        marker = f'{self.AUTO_SUPPLIER_RETURN_PREFIX} purchase_id={self.id}'
+        SupplierReturn.objects.filter(
+            company=self.company,
+            supplier=self.supplier,
+            warehouse=self.warehouse,
+            status='draft',
+            note__startswith=marker,
+        ).delete()
 
     def delete(self, *args, **kwargs):
         purchase_id = self.id
@@ -236,6 +309,31 @@ class PurchaseItem(models.Model):
 
     def __str__(self):
         return f'{self.product.name} x {self.quantity}'
+
+
+class PurchaseItemPackage(models.Model):
+    """Selected package metadata for a purchase item."""
+
+    purchase_item = models.OneToOneField(
+        PurchaseItem,
+        on_delete=models.CASCADE,
+        related_name='package_selection',
+        verbose_name='Позиция закупки'
+    )
+    package = models.ForeignKey(
+        'products.ProductPackage',
+        on_delete=models.PROTECT,
+        related_name='purchase_item_selections',
+        verbose_name='Упаковка'
+    )
+    package_quantity = models.DecimalField('Количество упаковок', max_digits=12, decimal_places=2)
+
+    class Meta:
+        verbose_name = 'Упаковка позиции закупки'
+        verbose_name_plural = 'Упаковки позиций закупки'
+
+    def __str__(self):
+        return f'{self.purchase_item.product.name} - {self.package.name} x {self.package_quantity}'
 
 
 class SupplierReturn(models.Model):

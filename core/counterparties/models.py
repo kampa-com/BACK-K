@@ -247,7 +247,7 @@ class DebtEntry(models.Model):
     @classmethod
     def sync_from_purchase(cls, purchase):
         lookup = {'source_type': 'purchase', 'source_id': purchase.id}
-        if not purchase.supplier_id or purchase.total_amount <= 0:
+        if purchase.status == 'cancelled' or not purchase.supplier_id or purchase.total_amount <= 0:
             cls._replace_source_entries(lookup, {'amount': Decimal('0.00')})
             return
         cls._replace_source_entries(

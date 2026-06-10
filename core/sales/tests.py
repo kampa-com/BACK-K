@@ -405,10 +405,12 @@ class RetailBarcodeSaleApiTests(APITestCase):
         payment_mark_response = self.client.post(f'/api/v1/sales/{sale_id}/mark_paid/')
         self.assertEqual(payment_mark_response.status_code, 200)
         self.assertEqual(payment_mark_response.data['status'], 'payment_pending')
+        self.assertEqual(payment_mark_response.data['payment_marked_amount'], '480.00')
 
         approve_response = self.client.post(f'/api/v1/sales/{sale_id}/approve_payment/')
         self.assertEqual(approve_response.status_code, 200)
         self.assertEqual(approve_response.data['status'], 'completed')
+        self.assertEqual(approve_response.data['paid_amount'], '480.00')
 
     def test_sale_can_be_created_with_package_quantity(self):
         package = ProductPackage.objects.create(
@@ -441,6 +443,38 @@ class RetailBarcodeSaleApiTests(APITestCase):
         self.assertEqual(response.data['items'][0]['package_quantity'], '1.00')
         self.assertEqual(response.data['items'][0]['quantity'], '10.00')
         self.assertEqual(response.data['total_amount'], '4500.00')
+
+    def test_sale_can_be_created_with_manual_package_price(self):
+        package = ProductPackage.objects.create(
+            product=self.product,
+            name='РљРѕСЂРѕР±РєР°',
+            code='box',
+            units_count=Decimal('10.00'),
+            selling_price=Decimal('0.00'),
+        )
+        payload = {
+            'date': '2026-05-16',
+            'customer': self.customer.id,
+            'warehouse': self.warehouse.id,
+            'payment_type': 'cash',
+            'delivery_responsible_type': 'pickup',
+            'items': [
+                {
+                    'product': self.product.id,
+                    'package': package.id,
+                    'package_quantity': '1.00',
+                    'package_price': '5200.00',
+                }
+            ]
+        }
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['items'][0]['package_price'], '5200.00')
+        self.assertEqual(response.data['items'][0]['quantity'], '10.00')
+        self.assertEqual(response.data['items'][0]['price'], '520.00')
+        self.assertEqual(response.data['total_amount'], '5200.00')
 
     def test_invoice_returns_package_fields_for_sale_item(self):
         package = ProductPackage.objects.create(
@@ -702,6 +736,54 @@ class AgentSaleRequestApiTests(APITestCase):
         paid_response = self.client.post(f'/api/v1/sales/{sale.id}/mark_paid/')
         self.assertEqual(paid_response.status_code, 200)
         self.assertEqual(paid_response.data['status'], 'payment_pending')
+        self.assertEqual(paid_response.data['payment_marked_amount'], '200.00')
+
+    def test_agent_marked_payment_amount_is_visible_in_review_queue_and_used_on_approval(self):
+        sale = Sale.objects.create(
+            date=date(2026, 5, 18),
+            company=self.company,
+            customer=self.customer,
+            warehouse=self.warehouse,
+            created_by=self.manager,
+            assigned_agent=self.agent,
+            delivery_responsible_type='agent',
+        )
+        SaleItem.objects.create(
+            sale=sale,
+            product=self.product,
+            quantity=Decimal('4.00'),
+            price=Decimal('25.00'),
+        )
+        sale.calculate_total()
+
+        self.client.force_authenticate(self.manager)
+        self.client.post(f'/api/v1/sales/{sale.id}/confirm/')
+        self.client.post(f'/api/v1/sales/{sale.id}/unload/')
+
+        self.client.force_authenticate(self.agent)
+        self.client.post(
+            f'/api/v1/sales/{sale.id}/update_delivery_status/',
+            {'delivery_status': 'delivered', 'note': 'Delivered by assigned agent'},
+            format='json',
+        )
+        paid_response = self.client.post(
+            f'/api/v1/sales/{sale.id}/mark_paid/',
+            {'amount': '70.00'},
+            format='json',
+        )
+        self.assertEqual(paid_response.status_code, 200)
+        self.assertEqual(paid_response.data['payment_marked_amount'], '70.00')
+
+        self.client.force_authenticate(self.manager)
+        queue_response = self.client.get('/api/v1/sales/payment_review_queue/')
+        self.assertEqual(queue_response.status_code, 200)
+        rows = queue_response.data['results'] if isinstance(queue_response.data, dict) else queue_response.data
+        queue_sale = next(row for row in rows if row['id'] == sale.id)
+        self.assertEqual(queue_sale['payment_marked_amount'], '70.00')
+
+        approve_response = self.client.post(f'/api/v1/sales/{sale.id}/approve_payment/')
+        self.assertEqual(approve_response.status_code, 200)
+        self.assertEqual(approve_response.data['paid_amount'], '70.00')
 
 
 class SaleCancellationApiTests(APITestCase):
