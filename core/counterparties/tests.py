@@ -198,6 +198,71 @@ class CounterpartyDebtHistoryTests(APITestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['id'], self.customer.id)
 
+    def test_manager_can_create_customer_without_agent(self):
+        response = self.client.post(
+            '/api/v1/customers/',
+            {
+                'name': 'No Agent Customer',
+                'phone': '+996555808080',
+                'email': 'no-agent@example.com',
+                'price_type': 'standard',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(response.data['agent'])
+        customer = Customer.objects.get(id=response.data['id'])
+        self.assertIsNone(customer.agent)
+
+    def test_customer_select_supports_search_and_returns_select_shape(self):
+        other_customer = Customer.objects.create(
+            name='Select Target Customer',
+            company=self.company,
+            phone='+996555909090',
+            email='select@example.com',
+            agent=self.agent,
+            created_by=self.manager,
+        )
+        self.client.force_authenticate(self.agent)
+
+        response = self.client.get('/api/v1/customers/select/?search=Target&page_size=1')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 1)
+        self.assertIsNone(response.data['previous'])
+        rows = response.data['results']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], other_customer.id)
+        self.assertEqual(rows[0]['value'], other_customer.id)
+        self.assertEqual(rows[0]['label'], 'Select Target Customer')
+        self.assertEqual(rows[0]['phone'], '+996555909090')
+
+    def test_supplier_select_supports_pagination_and_search(self):
+        Supplier.objects.create(
+            name='Alpha Supplier',
+            company=self.company,
+            phone='+996555333111',
+            created_by=self.manager,
+        )
+        target_supplier = Supplier.objects.create(
+            name='Beta Supplier',
+            company=self.company,
+            phone='+996555333222',
+            created_by=self.manager,
+        )
+
+        response = self.client.get('/api/v1/suppliers/select/?search=Beta&page_size=1')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 1)
+        rows = response.data['results']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], target_supplier.id)
+        self.assertEqual(rows[0]['value'], target_supplier.id)
+        self.assertEqual(rows[0]['label'], 'Beta Supplier')
+        self.assertEqual(rows[0]['phone'], '+996555333222')
+
     def test_debts_report_uses_counterparty_balances_and_recent_entries(self):
         DebtEntry.objects.create(
             date=date(2026, 5, 20),

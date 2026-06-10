@@ -357,7 +357,18 @@ class DashboardView(APIView):
             'finance': {
                 'cashboxes_total_balance': serialize_decimal(aggregate_money(Cashbox.objects.all(), 'balance')),
                 'payments_today': serialize_decimal(aggregate_money(Payment.objects.filter(date=today), 'amount')),
-                'expenses_today': serialize_decimal(aggregate_money(SaleExpense.objects.filter(date=today), 'amount')),
+                'expenses_today': serialize_decimal(
+                    aggregate_money(SaleExpense.objects.filter(date=today), 'amount')
+                    + aggregate_money(
+                        Payment.objects.filter(
+                            date=today,
+                            direction='out',
+                            sale__isnull=True,
+                            purchase__isnull=True,
+                        ),
+                        'amount',
+                    )
+                ),
                 'salaries_pending_total': serialize_decimal(aggregate_money(EmployeeSalary.objects.filter(status='pending'), 'amount')),
             },
             'warehouse': {

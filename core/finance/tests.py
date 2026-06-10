@@ -365,3 +365,64 @@ class FinanceFilteringAndPaginationTests(APITestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertIn('note', response.data)
+
+    def test_manager_can_create_manual_expense_via_dedicated_endpoint(self):
+        manager = User.objects.create_user(
+            email='expense-manager@example.com',
+            password='testpass123',
+            first_name='Expense',
+            last_name='Manager',
+            role='manager',
+        )
+        self.client.force_authenticate(manager)
+
+        response = self.client.post(
+            '/api/v1/expenses/',
+            {
+                'date': '2026-06-03',
+                'cashbox': self.cashbox.id,
+                'method': 'cash',
+                'amount': '180.00',
+                'note': 'Обед для команды',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['payment_scope'], 'manual')
+        self.assertEqual(response.data['direction'], 'out')
+
+        payment = Payment.objects.get(id=response.data['id'])
+        self.assertEqual(payment.direction, 'out')
+        self.assertIsNone(payment.sale_id)
+        self.assertIsNone(payment.purchase_id)
+
+    def test_expenses_endpoint_lists_only_manual_outgoing_expenses(self):
+        Payment.objects.create(
+            date=date(2026, 6, 4),
+            company=self.company,
+            cashbox=self.cashbox,
+            direction='out',
+            method='cash',
+            amount=Decimal('500.00'),
+            note='Warehouse utilities',
+            created_by=self.accountant,
+        )
+        Payment.objects.create(
+            date=date(2026, 6, 4),
+            company=self.company,
+            cashbox=self.cashbox,
+            direction='in',
+            method='cash',
+            amount=Decimal('220.00'),
+            sale=self.sale,
+            note='Sale payment',
+            created_by=self.accountant,
+        )
+
+        response = self.client.get('/api/v1/expenses/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['results'][0]['payment_scope'], 'manual')
+        self.assertEqual(response.data['results'][0]['direction'], 'out')

@@ -6,6 +6,7 @@ from rest_framework.test import APITestCase
 from accounts.models import User
 from companies.models import Company
 from counterparties.models import Customer, DebtEntry, Supplier
+from finance.models import Cashbox, Payment
 from products.models import Product
 from purchases.models import Purchase, PurchaseItem
 from sales.models import Sale, SaleItem
@@ -43,6 +44,13 @@ class ReportsApiTests(APITestCase):
         )
         self.warehouse = Warehouse.objects.create(
             name='Report Warehouse',
+            company=self.company,
+            created_by=self.manager,
+        )
+        self.cashbox = Cashbox.objects.create(
+            name='Report Cashbox',
+            type='cash',
+            currency='KGS',
             company=self.company,
             created_by=self.manager,
         )
@@ -115,6 +123,16 @@ class ReportsApiTests(APITestCase):
             note='Supplier debt',
             created_by=self.manager,
         )
+        Payment.objects.create(
+            date=date(2026, 6, 10),
+            company=self.company,
+            cashbox=self.cashbox,
+            direction='out',
+            method='cash',
+            amount=Decimal('150.00'),
+            note='Lunch',
+            created_by=self.manager,
+        )
 
         self.client.force_authenticate(self.manager)
 
@@ -151,3 +169,9 @@ class ReportsApiTests(APITestCase):
         self.assertEqual(len(response.data['recent_entries']['results']), 1)
         self.assertEqual(response.data['summary']['receivables_total'], '600.00')
         self.assertEqual(response.data['summary']['payables_total'], '480.00')
+
+    def test_dashboard_counts_manual_expenses_in_expenses_today(self):
+        response = self.client.get('/api/v1/dashboard/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['finance']['expenses_today'], '150.00')

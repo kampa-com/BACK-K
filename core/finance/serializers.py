@@ -113,6 +113,71 @@ class PaymentListSerializer(serializers.ModelSerializer):
         return data
 
 
+class ManualExpenseSerializer(serializers.ModelSerializer):
+    """Serializer for standalone expenses not linked to sale or purchase."""
+    cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+
+    class Meta:
+        model = Payment
+        fields = (
+            'id', 'date', 'company', 'cashbox', 'cashbox_name', 'method',
+            'amount', 'note', 'created_at', 'updated_at', 'created_by',
+            'created_by_name'
+        )
+        read_only_fields = ('id', 'company', 'created_at', 'updated_at', 'created_by')
+
+    def validate(self, attrs):
+        note = attrs.get('note', getattr(self.instance, 'note', ''))
+        sale = attrs.get('sale', getattr(self.instance, 'sale', None))
+        purchase = attrs.get('purchase', getattr(self.instance, 'purchase', None))
+
+        if sale or purchase:
+            raise serializers.ValidationError('Прочий расход нельзя привязывать к продаже или закупке.')
+
+        if not str(note or '').strip():
+            raise serializers.ValidationError({'note': 'Укажите комментарий, например "Обед" или "Хозрасходы".'})
+
+        return attrs
+
+    def create(self, validated_data):
+        validated_data['created_by'] = self.context['request'].user
+        validated_data.setdefault('company', get_default_company())
+        validated_data['direction'] = 'out'
+        validated_data['sale'] = None
+        validated_data['purchase'] = None
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        validated_data['direction'] = 'out'
+        validated_data['sale'] = None
+        validated_data['purchase'] = None
+        return super().update(instance, validated_data)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['payment_scope'] = instance.payment_scope
+        data['direction'] = instance.direction
+        return data
+
+
+class ManualExpenseListSerializer(serializers.ModelSerializer):
+    """Simplified serializer for standalone expenses."""
+    cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
+
+    class Meta:
+        model = Payment
+        fields = (
+            'id', 'date', 'method', 'amount', 'cashbox_name', 'note',
+        )
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['payment_scope'] = instance.payment_scope
+        data['direction'] = instance.direction
+        return data
+
+
 class FinanceTransactionSerializer(serializers.ModelSerializer):
     """Serializer for financial transactions."""
     cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)

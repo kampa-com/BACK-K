@@ -23,12 +23,6 @@ class CustomerSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('У выбранного пользователя должна быть роль agent.')
         return value
 
-    def validate(self, attrs):
-        agent = attrs.get('agent', getattr(self.instance, 'agent', None))
-        if not agent:
-            raise serializers.ValidationError({'agent': 'Для клиента нужно выбрать агента.'})
-        return attrs
-
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user
         validated_data.setdefault('company', get_default_company())
@@ -42,6 +36,15 @@ class CustomerListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Customer
         fields = ('id', 'name', 'phone', 'email', 'agent', 'agent_name', 'price_type', 'balance', 'is_active')
+
+
+class CustomerSelectSerializer(serializers.ModelSerializer):
+    value = serializers.IntegerField(source='id', read_only=True)
+    label = serializers.CharField(source='name', read_only=True)
+
+    class Meta:
+        model = Customer
+        fields = ('id', 'value', 'label', 'name', 'phone', 'email', 'balance', 'is_active')
 
 
 class SupplierSerializer(serializers.ModelSerializer):
@@ -69,6 +72,15 @@ class SupplierListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Supplier
         fields = ('id', 'name', 'phone', 'email', 'balance', 'is_active')
+
+
+class SupplierSelectSerializer(serializers.ModelSerializer):
+    value = serializers.IntegerField(source='id', read_only=True)
+    label = serializers.CharField(source='name', read_only=True)
+
+    class Meta:
+        model = Supplier
+        fields = ('id', 'value', 'label', 'name', 'phone', 'email', 'balance', 'is_active')
 
 
 class DebtEntrySerializer(serializers.ModelSerializer):

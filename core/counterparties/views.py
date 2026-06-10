@@ -11,9 +11,11 @@ from counterparties.serializers import (
     CustomerManualDebtSerializer,
     CustomerSerializer,
     CustomerListSerializer,
+    CustomerSelectSerializer,
     DebtEntrySerializer,
     SupplierSerializer,
     SupplierListSerializer,
+    SupplierSelectSerializer,
 )
 from accounts.permissions import IsManager, IsManagerOrAgent
 
@@ -49,6 +51,12 @@ class CustomerViewSet(viewsets.ModelViewSet):
         if self.request.user.role == 'agent':
             return queryset.filter(company_id__in=get_visible_company_ids_for_user(self.request.user)).distinct()
         return queryset
+
+    @action(detail=False, methods=['get'])
+    def select(self, request):
+        queryset = self.filter_queryset(self.get_queryset())
+        queryset = queryset.order_by('name')
+        return paginate_response(request, queryset, CustomerSelectSerializer, context={'request': request})
 
     def create(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
@@ -138,6 +146,12 @@ class SupplierViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         return Supplier.objects.all()
+
+    @action(detail=False, methods=['get'])
+    def select(self, request):
+        queryset = self.filter_queryset(self.get_queryset())
+        queryset = queryset.order_by('name')
+        return paginate_response(request, queryset, SupplierSelectSerializer, context={'request': request})
 
     @action(detail=True, methods=['get'])
     def purchases(self, request, pk=None):

@@ -16,7 +16,7 @@ from warehouses.views import (
     WarehouseWorkerReceiptsView,
 )
 from counterparties.views import CustomerViewSet, SupplierViewSet
-from finance.views import PaymentViewSet, CashboxViewSet, EmployeeSalaryViewSet, TransactionViewSet
+from finance.views import CashboxViewSet, EmployeeSalaryViewSet, ManualExpenseViewSet, PaymentViewSet, TransactionViewSet
 from reports import views as reports_views
 from sales.views import SaleExpenseViewSet, SaleReturnViewSet, SaleViewSet
 from purchases.views import PurchaseViewSet, SupplierReturnViewSet
@@ -52,6 +52,7 @@ router.register(r'supplier-returns', SupplierReturnViewSet, basename='supplier-r
 
 # Finance
 router.register(r'payments', PaymentViewSet, basename='payment')
+router.register(r'expenses', ManualExpenseViewSet, basename='expense')
 router.register(r'cashboxes', CashboxViewSet, basename='cashbox')
 router.register(r'employee-salaries', EmployeeSalaryViewSet, basename='employee-salary')
 router.register(r'transactions', TransactionViewSet, basename='transaction')

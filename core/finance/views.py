@@ -17,12 +17,17 @@ from finance.serializers import (
     CashboxListSerializer,
     EmployeeSalarySerializer,
     EmployeeSalaryListSerializer,
+    ManualExpenseListSerializer,
+    ManualExpenseSerializer,
     PaymentSerializer,
     PaymentListSerializer,
     FinanceTransactionSerializer,
 )
 from sales.models import Sale
 from utils.api import StandardResultsSetPagination
+
+
+MANUAL_EXPENSE_WRITE_ROLES = {'super_admin', 'company_admin', 'accountant', 'manager'}
 
 
 class CashboxViewSet(viewsets.ModelViewSet):
@@ -108,6 +113,50 @@ class PaymentViewSet(viewsets.ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         if request.user.role not in {'super_admin', 'company_admin', 'accountant'}:
             return Response({'detail': 'У вас недостаточно прав для выполнения данного действия.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
+
+
+class ManualExpenseViewSet(viewsets.ModelViewSet):
+    """ViewSet for standalone manual expenses like lunch and office costs."""
+    queryset = Payment.objects.all()
+    permission_classes = [IsAuthenticated]
+    pagination_class = StandardResultsSetPagination
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_class = PaymentFilter
+    search_fields = ['note']
+    ordering_fields = ['date', 'amount', 'created_at']
+    ordering = ['-date', '-created_at']
+
+    def get_serializer_class(self):
+        if self.action == 'list':
+            return ManualExpenseListSerializer
+        return ManualExpenseSerializer
+
+    def get_queryset(self):
+        return Payment.objects.select_related('cashbox', 'created_by').filter(
+            direction='out',
+            sale__isnull=True,
+            purchase__isnull=True,
+        )
+
+    def create(self, request, *args, **kwargs):
+        if request.user.role not in MANUAL_EXPENSE_WRITE_ROLES:
+            return Response({'detail': 'У вас недостаточно прав для создания прочего расхода.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        if request.user.role not in MANUAL_EXPENSE_WRITE_ROLES:
+            return Response({'detail': 'У вас недостаточно прав для изменения прочего расхода.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if request.user.role not in MANUAL_EXPENSE_WRITE_ROLES:
+            return Response({'detail': 'У вас недостаточно прав для изменения прочего расхода.'}, status=status.HTTP_403_FORBIDDEN)
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if request.user.role not in MANUAL_EXPENSE_WRITE_ROLES:
+            return Response({'detail': 'У вас недостаточно прав для удаления прочего расхода.'}, status=status.HTTP_403_FORBIDDEN)
         return super().destroy(request, *args, **kwargs)
 
 
