@@ -1,15 +1,22 @@
 from datetime import date
 from decimal import Decimal
+from io import StringIO
 
-from rest_framework.test import APITestCase
+from django.core.management import call_command
 from django.utils import timezone
+from rest_framework.test import APITestCase
 
 from accounts.models import User
 from companies.models import Company
 from counterparties.models import Supplier
 from products.models import Product, ProductPackage
-from purchases.models import Purchase, PurchaseItem, PurchaseItemPackage, SupplierReturn
-from warehouses.models import Warehouse, Stock
+from purchases.models import (
+    Purchase,
+    PurchaseItem,
+    PurchaseItemPackage,
+    SupplierReturn,
+)
+from warehouses.models import Warehouse, Stock, StockMovement
 
 
 class PurchaseInvoiceApiTests(APITestCase):
@@ -150,6 +157,89 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertEqual(response.data['items'][0]['package_quantity'], '1.00')
         self.assertEqual(Decimal(response.data['items'][0]['package_units_count']), Decimal('8.00'))
         self.assertEqual(Decimal(response.data['items'][0]['package_price']), Decimal('560.00'))
+
+    def test_reset_purchases_to_draft_rolls_back_received_stock(self):
+        self.purchase_item.accepted_quantity = Decimal('3.00')
+        self.purchase_item.save(update_fields=['accepted_quantity'])
+        self.purchase.status = 'received'
+        self.purchase.received_by = self.warehouse_worker
+        self.purchase.received_at = timezone.now()
+        self.purchase.save(update_fields=['status', 'received_by', 'received_at'])
+        stock = Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('10.00'),
+        )
+
+        preview = StringIO()
+        call_command('reset_purchases_to_draft', since='2026-06-08', stdout=preview)
+        stock.refresh_from_db()
+        self.purchase.refresh_from_db()
+        self.assertEqual(stock.quantity, Decimal('10.00'))
+        self.assertEqual(self.purchase.status, 'received')
+        self.assertIn('DRY RUN', preview.getvalue())
+
+        call_command(
+            'reset_purchases_to_draft',
+            since='2026-06-08',
+            apply=True,
+            stdout=StringIO(),
+        )
+
+        stock.refresh_from_db()
+        self.purchase_item.refresh_from_db()
+        self.purchase.refresh_from_db()
+        self.assertEqual(stock.quantity, Decimal('7.00'))
+        self.assertEqual(self.purchase.status, 'draft')
+        self.assertIsNone(self.purchase.received_by)
+        self.assertIsNone(self.purchase.received_at)
+        self.assertEqual(self.purchase_item.accepted_quantity, Decimal('0.00'))
+        self.assertEqual(self.purchase_item.returned_quantity, Decimal('0.00'))
+        self.assertTrue(
+            StockMovement.objects.filter(
+                reference_type='purchase_receipt_reversal',
+                reference_id=self.purchase.id,
+                quantity=Decimal('3.00'),
+            ).exists()
+        )
+
+    def test_recalculate_draft_purchase_packages_converts_box_count(self):
+        package = ProductPackage.objects.create(
+            product=self.product,
+            name='Box',
+            units_count=Decimal('12.00'),
+            purchase_price=Decimal('120.00'),
+        )
+        self.purchase_item.quantity = Decimal('20.00')
+        self.purchase_item.price = Decimal('120.00')
+        self.purchase_item.save(update_fields=['quantity', 'price'])
+        self.purchase.calculate_total()
+
+        preview = StringIO()
+        call_command(
+            'recalculate_draft_purchase_packages',
+            since='2026-06-08',
+            stdout=preview,
+        )
+        self.purchase_item.refresh_from_db()
+        self.assertEqual(self.purchase_item.quantity, Decimal('20.00'))
+        self.assertIn('20.00 package(s) x 12.00 = 240.0000', preview.getvalue())
+
+        call_command(
+            'recalculate_draft_purchase_packages',
+            since='2026-06-08',
+            apply=True,
+            stdout=StringIO(),
+        )
+
+        self.purchase_item.refresh_from_db()
+        self.purchase.refresh_from_db()
+        selection = self.purchase_item.package_selection
+        self.assertEqual(self.purchase_item.quantity, Decimal('240.00'))
+        self.assertEqual(self.purchase_item.price, Decimal('10.00'))
+        self.assertEqual(self.purchase.total_amount, Decimal('2400.00'))
+        self.assertEqual(selection.package, package)
+        self.assertEqual(selection.package_quantity, Decimal('20.00'))
 
     def test_driver_cannot_open_purchase_invoice_anymore(self):
         self.client.force_authenticate(self.driver)
