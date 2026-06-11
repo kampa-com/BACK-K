@@ -1,10 +1,13 @@
 from decimal import Decimal
+from io import StringIO
+
+from django.core.management import call_command
 
 from rest_framework.test import APITestCase
 
 from accounts.models import User
 from companies.models import Company
-from products.models import Product
+from products.models import Product, ProductPackage
 from warehouses.models import Warehouse, Stock, StockMovement
 
 
@@ -104,6 +107,50 @@ class StockManualAdjustmentApiTests(APITestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertIn('reserved', response.data)
+
+    def test_recalculate_stock_packages_converts_current_stock(self):
+        ProductPackage.objects.create(
+            product=self.product,
+            name='Box',
+            units_count=Decimal('2.00'),
+        )
+        self.stock.reserved = Decimal('0.00')
+        self.stock.save(update_fields=['reserved'])
+
+        preview = StringIO()
+        call_command(
+            'recalculate_stock_packages',
+            since='2026-06-08',
+            stdout=preview,
+        )
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.quantity, Decimal('20.00'))
+        self.assertIn('20.00 package(s) x 2.00 = 40.0000', preview.getvalue())
+
+        call_command(
+            'recalculate_stock_packages',
+            since='2026-06-08',
+            apply=True,
+            stdout=StringIO(),
+        )
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.quantity, Decimal('40.00'))
+        self.assertTrue(
+            StockMovement.objects.filter(
+                reference_type='stock_package_recalculation',
+                reference_id=self.stock.id,
+                quantity=Decimal('20.00'),
+            ).exists()
+        )
+
+        call_command(
+            'recalculate_stock_packages',
+            since='2026-06-08',
+            apply=True,
+            stdout=StringIO(),
+        )
+        self.stock.refresh_from_db()
+        self.assertEqual(self.stock.quantity, Decimal('40.00'))
 
     def test_new_product_stock_can_be_created_via_collection_adjust_endpoint(self):
         new_product = Product.objects.create(
