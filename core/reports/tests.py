@@ -22,6 +22,13 @@ class ReportsApiTests(APITestCase):
             last_name='Manager',
             role='manager',
         )
+        self.agent = User.objects.create_user(
+            email='reports-agent@example.com',
+            password='testpass123',
+            first_name='Debt',
+            last_name='Agent',
+            role='agent',
+        )
         self.company = Company.objects.create(
             name='Kampa Reports',
             legal_name='Kampa Reports LLC',
@@ -34,6 +41,7 @@ class ReportsApiTests(APITestCase):
             name='Report Customer',
             company=self.company,
             phone='+996555111000',
+            agent=self.agent,
             created_by=self.manager,
         )
         self.supplier = Supplier.objects.create(
@@ -169,6 +177,8 @@ class ReportsApiTests(APITestCase):
         self.assertEqual(len(response.data['recent_entries']['results']), 1)
         self.assertEqual(response.data['summary']['receivables_total'], '600.00')
         self.assertEqual(response.data['summary']['payables_total'], '480.00')
+        self.assertEqual(response.data['receivables']['results'][0]['agent_id'], self.agent.id)
+        self.assertEqual(response.data['receivables']['results'][0]['agent_name'], self.agent.get_full_name())
 
     def test_dashboard_counts_manual_expenses_in_expenses_today(self):
         response = self.client.get('/api/v1/dashboard/')

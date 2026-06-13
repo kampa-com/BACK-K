@@ -77,6 +77,33 @@ class SaleViewSet(viewsets.ModelViewSet):
             return queryset.filter(status='confirmed')
         return queryset
 
+    def _extract_first_error_message(self, detail):
+        if isinstance(detail, list):
+            for item in detail:
+                message = self._extract_first_error_message(item)
+                if message:
+                    return message
+            return ''
+        if isinstance(detail, dict):
+            for value in detail.values():
+                message = self._extract_first_error_message(value)
+                if message:
+                    return message
+            return ''
+        return str(detail)
+
+    def _normalize_validation_error(self, exc):
+        errors = exc.detail
+        detail = self._extract_first_error_message(errors) or 'Проверьте данные формы.'
+        code = 'validation_error'
+        if detail == 'Нельзя продавать неактивный товар.':
+            code = 'product_inactive'
+        return {
+            'code': code,
+            'detail': detail,
+            'errors': errors,
+        }
+
     def create(self, request, *args, **kwargs):
         if request.user.role not in SALE_CREATE_ROLES:
             return Response({'detail': 'Создавать продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
@@ -99,22 +126,44 @@ class SaleViewSet(viewsets.ModelViewSet):
             return super().create(request, *args, **kwargs)
         except InsufficientStockError as exc:
             return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
+        except DRFValidationError as exc:
+            return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
 
     def update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
             sale = self.get_object()
             if request.user.role == 'agent' and sale.created_by_id == request.user.id and sale.status == 'draft':
-                return super().update(request, *args, **kwargs)
+                try:
+                    return super().update(request, *args, **kwargs)
+                except InsufficientStockError as exc:
+                    return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
+                except DRFValidationError as exc:
+                    return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
             return Response({'detail': 'РР·РјРµРЅСЏС‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
-        return super().update(request, *args, **kwargs)
+        try:
+            return super().update(request, *args, **kwargs)
+        except InsufficientStockError as exc:
+            return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
+        except DRFValidationError as exc:
+            return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
 
     def partial_update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
             sale = self.get_object()
             if request.user.role == 'agent' and sale.created_by_id == request.user.id and sale.status == 'draft':
-                return super().partial_update(request, *args, **kwargs)
+                try:
+                    return super().partial_update(request, *args, **kwargs)
+                except InsufficientStockError as exc:
+                    return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
+                except DRFValidationError as exc:
+                    return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
             return Response({'detail': 'РР·РјРµРЅСЏС‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
-        return super().partial_update(request, *args, **kwargs)
+        try:
+            return super().partial_update(request, *args, **kwargs)
+        except InsufficientStockError as exc:
+            return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
+        except DRFValidationError as exc:
+            return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
 
     def destroy(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:

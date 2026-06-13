@@ -235,3 +235,34 @@ class ProductPackageApiTests(APITestCase):
         package.refresh_from_db()
         self.assertFalse(product.is_active)
         self.assertFalse(package.is_active)
+
+    def test_products_list_hides_inactive_by_default(self):
+        active_product = Product.objects.create(
+            name='Active Product',
+            sku='ACTIVE-1',
+            warehouse=self.warehouse,
+            unit='pcs',
+            company=self.company,
+            purchase_price=Decimal('11.00'),
+            selling_price=Decimal('17.00'),
+            created_by=self.manager,
+            is_active=True,
+        )
+        Product.objects.create(
+            name='Inactive Product',
+            sku='INACTIVE-1',
+            warehouse=self.warehouse,
+            unit='pcs',
+            company=self.company,
+            purchase_price=Decimal('11.00'),
+            selling_price=Decimal('17.00'),
+            created_by=self.manager,
+            is_active=False,
+        )
+
+        response = self.client.get('/api/v1/products/')
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.data['results'] if isinstance(response.data, dict) else response.data
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], active_product.id)

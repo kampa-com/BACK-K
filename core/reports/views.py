@@ -906,7 +906,7 @@ class DebtsReportView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        receivables_qs = Customer.objects.filter(balance__gt=0).order_by('name')
+        receivables_qs = Customer.objects.filter(balance__gt=0).select_related('agent').order_by('name')
         payables_qs = Supplier.objects.filter(balance__gt=0).order_by('name')
         customer_search = (request.query_params.get('receivables_search') or request.query_params.get('search') or '').strip()
         supplier_search = (request.query_params.get('payables_search') or request.query_params.get('search') or '').strip()
@@ -929,6 +929,8 @@ class DebtsReportView(APIView):
                 'customer_id': customer.id,
                 'customer_name': customer.name,
                 'phone': customer.phone,
+                'agent_id': customer.agent_id,
+                'agent_name': customer.agent.get_full_name() if customer.agent_id else '',
                 'balance': serialize_decimal(customer.balance),
             }
             for customer in receivables_qs

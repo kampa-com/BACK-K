@@ -23,6 +23,7 @@ def get_visible_company_ids_for_user(user):
 
 class SaleItemSerializer(serializers.ModelSerializer):
     """Serializer for sale item model."""
+    id = serializers.IntegerField(required=False)
     product_name = serializers.CharField(source='product.name', read_only=True)
     barcode = serializers.CharField(source='product.barcode', read_only=True)
     unit = serializers.CharField(source='product.unit', read_only=True)
@@ -36,7 +37,7 @@ class SaleItemSerializer(serializers.ModelSerializer):
             'id', 'sale', 'product', 'product_name', 'barcode',
             'product_barcode', 'unit', 'unit_display', 'quantity', 'price', 'total'
         )
-        read_only_fields = ('id', 'sale')
+        read_only_fields = ('sale',)
         extra_kwargs = {
             'product': {'required': False},
             'price': {'required': False},
@@ -293,6 +294,7 @@ class SaleSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         items_data = validated_data.pop('items', None)
+        existing_items = {item.id: item for item in instance.items.select_related('product', 'package_selection__package')}
 
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
@@ -301,11 +303,15 @@ class SaleSerializer(serializers.ModelSerializer):
         if items_data is not None:
             instance.items.all().delete()
             for item_data in items_data:
+                sale_item_id = item_data.pop('id', None)
                 package = item_data.pop('package', None)
                 package_quantity = item_data.pop('package_quantity', None)
                 package_price = item_data.pop('package_price', None)
                 if item_data.get('price') is None:
-                    if package:
+                    existing_item = existing_items.get(sale_item_id)
+                    if existing_item and existing_item.product_id == item_data['product'].id:
+                        item_data['price'] = existing_item.price
+                    elif package:
                         selected_package_price = package_price if package_price is not None else package.get_price_for_type(instance.price_type)
                         item_data['price'] = selected_package_price / package.units_count
                     else:

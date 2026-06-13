@@ -81,7 +81,9 @@ class CategoryViewSet(viewsets.ModelViewSet):
         category = self.get_object()
         products = category.products.all()
         is_active = request.query_params.get('is_active')
-        if is_active is not None:
+        if is_active is None:
+            products = products.filter(is_active=True)
+        else:
             products = products.filter(is_active=is_active.lower() in {'1', 'true', 'yes'})
         warehouse_id = request.query_params.get('warehouse')
         if warehouse_id:
@@ -136,12 +138,13 @@ class ProductViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         warehouse_id = self.request.query_params.get('warehouse')
+        is_active = self.request.query_params.get('is_active')
         stock_filter = Q()
         if warehouse_id:
             stock_filter = Q(stocks__warehouse_id=warehouse_id)
 
         zero = Value(0, output_field=DecimalField(max_digits=12, decimal_places=2))
-        return Product.objects.select_related(
+        queryset = Product.objects.select_related(
             'category',
             'company',
             'warehouse',
@@ -163,6 +166,9 @@ class ProductViewSet(viewsets.ModelViewSet):
                 zero,
             ),
         )
+        if is_active is None:
+            queryset = queryset.filter(is_active=True)
+        return queryset
 
     def create(self, request, *args, **kwargs):
         company, error_response = get_company_for_create(request)

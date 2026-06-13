@@ -298,7 +298,9 @@ class RetailBarcodeSaleApiTests(APITestCase):
         response = self.client.post('/api/v1/sales/', payload, format='json')
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn('retail_customer_name', response.data)
+        self.assertEqual(response.data['code'], 'validation_error')
+        self.assertEqual(response.data['detail'], 'Для розничной продажи укажите имя клиента.')
+        self.assertIn('retail_customer_name', response.data['errors'])
 
     def test_wholesale_sale_requires_customer(self):
         payload = {
@@ -317,7 +319,9 @@ class RetailBarcodeSaleApiTests(APITestCase):
         response = self.client.post('/api/v1/sales/', payload, format='json')
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn('customer', response.data)
+        self.assertEqual(response.data['code'], 'validation_error')
+        self.assertEqual(response.data['detail'], 'Для оптовой продажи выберите клиента или укажите sale_type=retail.')
+        self.assertIn('customer', response.data['errors'])
 
     def test_retail_sale_forces_pickup_and_clears_credit(self):
         payload = {
@@ -399,6 +403,31 @@ class RetailBarcodeSaleApiTests(APITestCase):
         self.assertEqual(response.data['items'][0]['available'], '12.50')
         self.assertEqual(response.data['items'][0]['required'], '13.00')
         self.assertEqual(response.data['items'][0]['missing'], '0.50')
+
+    def test_sale_creation_returns_normalized_error_for_inactive_product(self):
+        self.product.is_active = False
+        self.product.save(update_fields=['is_active'])
+        payload = {
+            'date': '2026-05-16',
+            'customer': self.customer.id,
+            'warehouse': self.warehouse.id,
+            'payment_type': 'cash',
+            'delivery_responsible_type': 'pickup',
+            'items': [
+                {
+                    'product': self.product.id,
+                    'quantity': '1.00',
+                }
+            ]
+        }
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'product_inactive')
+        self.assertEqual(response.data['detail'], 'Нельзя продавать неактивный товар.')
+        self.assertIn('errors', response.data)
+        self.assertEqual(response.data['errors']['items'][0]['product'][0], 'Нельзя продавать неактивный товар.')
 
     def test_confirm_blocks_sale_when_fractional_stock_is_insufficient(self):
         sale = Sale.objects.create(
@@ -561,6 +590,61 @@ class RetailBarcodeSaleApiTests(APITestCase):
         self.assertEqual(response.data['items'][0]['quantity'], '10.00')
         self.assertEqual(response.data['items'][0]['price'], '520.00')
         self.assertEqual(response.data['total_amount'], '5200.00')
+
+    def test_sale_update_keeps_existing_item_price_when_adding_new_item(self):
+        second_product = Product.objects.create(
+            name='Second Product',
+            sku='SKU-2',
+            unit='pcs',
+            company=self.company,
+            selling_price=Decimal('70.00'),
+            created_by=self.user,
+        )
+        Stock.objects.create(
+            product=second_product,
+            warehouse=self.warehouse,
+            quantity=Decimal('10.00'),
+        )
+        sale = Sale.objects.create(
+            date=date(2026, 5, 16),
+            company=self.company,
+            customer=self.customer,
+            warehouse=self.warehouse,
+            created_by=self.user,
+            delivery_responsible_type='pickup',
+        )
+        existing_item = SaleItem.objects.create(
+            sale=sale,
+            product=self.product,
+            quantity=Decimal('2.00'),
+            price=Decimal('123.00'),
+        )
+        sale.calculate_total()
+
+        response = self.client.patch(
+            f'/api/v1/sales/{sale.id}/',
+            {
+                'items': [
+                    {
+                        'id': existing_item.id,
+                        'product': self.product.id,
+                        'quantity': '2.00',
+                    },
+                    {
+                        'product': second_product.id,
+                        'quantity': '1.00',
+                    },
+                ]
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data['items']), 2)
+        updated_existing_item = next(item for item in response.data['items'] if item['product'] == self.product.id)
+        new_item = next(item for item in response.data['items'] if item['product'] == second_product.id)
+        self.assertEqual(updated_existing_item['price'], '123.00')
+        self.assertEqual(new_item['price'], '70.00')
 
     def test_invoice_returns_package_fields_for_sale_item(self):
         package = ProductPackage.objects.create(
