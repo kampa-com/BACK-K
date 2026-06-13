@@ -164,7 +164,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at', 'created_by', 'created_by_name', 'items'
         )
         read_only_fields = (
-            'id', 'number', 'total_amount', 'paid_amount',
+            'id', 'number', 'status', 'total_amount', 'paid_amount',
             'created_at', 'updated_at', 'created_by', 'company',
             'assigned_at', 'delivery_started_at', 'arrived_at', 'received_at',
             'received_by'
@@ -248,6 +248,15 @@ class PurchaseSerializer(serializers.ModelSerializer):
             instance.calculate_total()
 
         return instance
+
+
+class PurchaseStatusSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(
+        choices=[
+            choice for choice in Purchase.STATUS_CHOICES
+            if choice[0] not in Purchase.FINAL_STATUSES
+        ]
+    )
 
 
 class PurchaseListSerializer(serializers.ModelSerializer):

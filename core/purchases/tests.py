@@ -260,6 +260,67 @@ class PurchaseInvoiceApiTests(APITestCase):
         )
         self.assertTrue(purchase.on_credit)
 
+    def test_manager_can_change_received_purchase_status_and_rollback_stock(self):
+        self.purchase_item.accepted_quantity = Decimal('3.00')
+        self.purchase_item.save(update_fields=['accepted_quantity'])
+        self.purchase.status = 'received'
+        self.purchase.received_by = self.warehouse_worker
+        self.purchase.received_at = timezone.now()
+        self.purchase.save(update_fields=['status', 'received_by', 'received_at'])
+        stock = Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('10.00'),
+        )
+
+        response = self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/set_status/',
+            {'status': 'draft'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        stock.refresh_from_db()
+        self.purchase.refresh_from_db()
+        self.purchase_item.refresh_from_db()
+        self.assertEqual(stock.quantity, Decimal('7.00'))
+        self.assertEqual(self.purchase.status, 'draft')
+        self.assertEqual(self.purchase_item.accepted_quantity, Decimal('0.00'))
+
+    def test_manager_can_delete_received_purchase_and_rollback_stock(self):
+        self.purchase_item.accepted_quantity = Decimal('3.00')
+        self.purchase_item.save(update_fields=['accepted_quantity'])
+        self.purchase.status = 'received'
+        self.purchase.received_by = self.warehouse_worker
+        self.purchase.received_at = timezone.now()
+        self.purchase.save(update_fields=['status', 'received_by', 'received_at'])
+        stock = Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('10.00'),
+        )
+
+        response = self.client.delete(f'/api/v1/purchases/{self.purchase.id}/')
+
+        self.assertEqual(response.status_code, 204)
+        stock.refresh_from_db()
+        self.assertEqual(stock.quantity, Decimal('7.00'))
+        self.assertFalse(Purchase.objects.filter(pk=self.purchase.pk).exists())
+
+    def test_final_purchase_status_cannot_be_changed_or_deleted(self):
+        self.purchase.status = 'completed'
+        self.purchase.save(update_fields=['status'])
+
+        status_response = self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/set_status/',
+            {'status': 'draft'},
+            format='json',
+        )
+        delete_response = self.client.delete(f'/api/v1/purchases/{self.purchase.id}/')
+
+        self.assertEqual(status_response.status_code, 400)
+        self.assertEqual(delete_response.status_code, 400)
+
     def test_ready_for_receiving_shows_confirmed_purchases(self):
         self.purchase.status = 'confirmed'
         self.purchase.save(update_fields=['status'])

@@ -7,6 +7,10 @@ from django.utils import timezone
 
 class Sale(models.Model):
     """Sale document"""
+    FINAL_STATUSES = {'completed', 'cancelled'}
+    STOCK_WRITTEN_OFF_STATUSES = {
+        'shipped', 'delivered', 'payment_pending', 'payment_rejected', 'completed'
+    }
     STATUS_CHOICES = [
         ('draft', 'Р§РµСЂРЅРѕРІРёРє'),
         ('confirmed', 'РџРѕРґС‚РІРµСЂР¶РґРµРЅ'),
@@ -214,6 +218,111 @@ class Sale(models.Model):
         super().delete(*args, **kwargs)
         from counterparties.models import DebtEntry
         DebtEntry.delete_for_source('sale', sale_id)
+
+    @property
+    def is_stock_written_off(self):
+        return self.unloaded_at is not None or self.status in self.STOCK_WRITTEN_OFF_STATUSES
+
+    def change_status(self, target_status, user):
+        valid_statuses = {value for value, _ in self.STATUS_CHOICES}
+        if self.status in self.FINAL_STATUSES:
+            raise ValidationError('Нельзя изменить финальный статус продажи.')
+        if target_status not in valid_statuses:
+            raise ValidationError('Неизвестный статус продажи.')
+        if target_status in self.FINAL_STATUSES:
+            raise ValidationError('Финальный статус устанавливается только штатным действием.')
+        if target_status == self.status:
+            return
+
+        from warehouses.models import Stock, StockMovement
+
+        target_writes_off_stock = target_status in self.STOCK_WRITTEN_OFF_STATUSES
+        with transaction.atomic():
+            if self.is_stock_written_off and not target_writes_off_stock:
+                for item in self.items.select_related('product'):
+                    stock, _ = Stock.objects.select_for_update().get_or_create(
+                        product=item.product,
+                        warehouse=self.warehouse,
+                    )
+                    stock.quantity += item.quantity
+                    stock.save(update_fields=['quantity', 'updated_at'])
+                    StockMovement.objects.create(
+                        product=item.product,
+                        warehouse=self.warehouse,
+                        movement_type='in',
+                        quantity=item.quantity,
+                        reference_type='sale_status_rollback',
+                        reference_id=self.id,
+                        note=f'Смена статуса продажи {self.number} на {target_status}',
+                        created_by=user,
+                    )
+                self.unloaded_at = None
+                self.unloaded_by = None
+
+            elif not self.is_stock_written_off and target_writes_off_stock:
+                items = list(self.items.select_related('product'))
+                from sales.stock import validate_stock_availability
+
+                validate_stock_availability(
+                    self.warehouse,
+                    [
+                        {'product': item.product, 'quantity': item.quantity}
+                        for item in items
+                    ],
+                )
+                required_by_product = {}
+                for item in items:
+                    required_by_product[item.product_id] = (
+                        required_by_product.get(item.product_id, 0) + item.quantity
+                    )
+
+                for product_id, required_quantity in required_by_product.items():
+                    stock = Stock.objects.select_for_update().get(
+                        product_id=product_id,
+                        warehouse=self.warehouse,
+                    )
+                    stock.quantity -= required_quantity
+                    stock.save(update_fields=['quantity', 'updated_at'])
+                    StockMovement.objects.create(
+                        product_id=product_id,
+                        warehouse=self.warehouse,
+                        movement_type='out',
+                        quantity=required_quantity,
+                        reference_type='sale_status_change',
+                        reference_id=self.id,
+                        note=f'Смена статуса продажи {self.number} на {target_status}',
+                        created_by=user,
+                    )
+                self.unloaded_at = timezone.now()
+                self.unloaded_by = user
+
+            self.status = target_status
+            if target_status in {'draft', 'confirmed'}:
+                self.delivery_status = 'pending'
+                self.delivered_at = None
+                self.delivery_checked_at = None
+                self.delivery_confirmed_by = None
+                self.payment_marked_at = None
+                self.payment_marked_amount = None
+                self.payment_marked_by = None
+                self.payment_reviewed_at = None
+                self.payment_reviewed_by = None
+                self.payment_rejection_note = ''
+            elif target_status == 'shipped':
+                self.delivery_status = 'pending'
+                self.delivered_at = None
+            elif target_status in {'delivered', 'payment_pending', 'payment_rejected'}:
+                self.delivery_status = 'delivered'
+                self.delivered_at = self.delivered_at or timezone.now()
+
+            self.save(update_fields=[
+                'status', 'delivery_status', 'delivered_at',
+                'delivery_checked_at', 'delivery_confirmed_by',
+                'unloaded_at', 'unloaded_by',
+                'payment_marked_at', 'payment_marked_amount', 'payment_marked_by',
+                'payment_reviewed_at', 'payment_reviewed_by',
+                'payment_rejection_note', 'updated_at',
+            ])
 
     def cancel(self, user):
         if self.status == 'cancelled':

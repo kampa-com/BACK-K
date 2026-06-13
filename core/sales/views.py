@@ -5,10 +5,12 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from django.core.exceptions import ValidationError
+from django.db.models.deletion import ProtectedError
 from django.db.models import Q
 from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
+from sales.stock import InsufficientStockError, validate_stock_availability
 from sales.serializers import (
     SaleSerializer,
     SaleListSerializer,
@@ -20,6 +22,7 @@ from sales.serializers import (
     SaleMarkPaidSerializer,
     SalePaymentReviewSerializer,
     SaleExpenseSerializer,
+    SaleStatusSerializer,
     validate_sale_stock_availability,
 )
 from accounts.permissions import IsLogisticsStaff, IsManagerOrAgent
@@ -92,7 +95,10 @@ class SaleViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         if request.user.role not in SALE_CREATE_ROLES:
             return Response({'detail': 'РЎРѕР·РґР°РІР°С‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
-        return super().create(request, *args, **kwargs)
+        try:
+            return super().create(request, *args, **kwargs)
+        except InsufficientStockError as exc:
+            return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
 
     def update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
@@ -116,7 +122,44 @@ class SaleViewSet(viewsets.ModelViewSet):
             if request.user.role == 'agent' and sale.created_by_id == request.user.id and sale.status == 'draft':
                 return super().destroy(request, *args, **kwargs)
             return Response({'detail': 'РЈРґР°Р»СЏС‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
-        return super().destroy(request, *args, **kwargs)
+        sale = self.get_object()
+        if sale.status in Sale.FINAL_STATUSES:
+            return Response(
+                {'detail': 'Нельзя удалить продажу с финальным статусом.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            sale.cancel(request.user)
+            sale.delete()
+        except ValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, 'message_dict') else exc.messages
+            return Response({'detail': detail}, status=status.HTTP_400_BAD_REQUEST)
+        except ProtectedError:
+            return Response(
+                {'detail': 'Продажу нельзя удалить, пока с ней связаны защищенные документы.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'])
+    def set_status(self, request, pk=None):
+        if request.user.role not in MANAGER_ROLES:
+            return Response(
+                {'detail': 'Менять статус продажи может только менеджер.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        sale = self.get_object()
+        serializer = SaleStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            sale.change_status(serializer.validated_data['status'], request.user)
+        except InsufficientStockError as exc:
+            return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
+        except ValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, 'message_dict') else exc.messages
+            return Response({'detail': detail}, status=status.HTTP_400_BAD_REQUEST)
+        sale.refresh_from_db()
+        return Response(SaleSerializer(sale, context={'request': request}).data)
 
     @action(detail=False, methods=['get'])
     def my_deliveries(self, request):
@@ -223,6 +266,8 @@ class SaleViewSet(viewsets.ModelViewSet):
                 sale.warehouse,
                 [{'product': item.product, 'quantity': item.quantity} for item in sale.items.select_related('product')],
             )
+        except InsufficientStockError as exc:
+            return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
         except (ValidationError, DRFValidationError) as exc:
             detail = exc.message_dict if hasattr(exc, 'message_dict') else getattr(exc, 'detail', exc.args)
             return Response(detail, status=status.HTTP_400_BAD_REQUEST)
@@ -244,6 +289,15 @@ class SaleViewSet(viewsets.ModelViewSet):
 
         from django.utils import timezone
         from warehouses.models import Stock, StockMovement
+
+        items = list(sale.items.select_related('product'))
+        try:
+            validate_stock_availability(
+                sale.warehouse,
+                [{'product': item.product, 'quantity': item.quantity} for item in items],
+            )
+        except InsufficientStockError as exc:
+            return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
 
         for item in sale.items.all():
             stock, created = Stock.objects.get_or_create(

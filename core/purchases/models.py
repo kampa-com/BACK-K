@@ -9,6 +9,7 @@ from django.utils import timezone
 
 class Purchase(models.Model):
     """Purchase document"""
+    FINAL_STATUSES = {'completed', 'cancelled'}
     AUTO_SUPPLIER_RETURN_PREFIX = '[auto_purchase_return]'
     STATUS_CHOICES = [
         ('draft', 'Черновик'),
@@ -204,6 +205,53 @@ class Purchase(models.Model):
         base_note = (note or '').strip()
         marker = f'{self.AUTO_SUPPLIER_RETURN_PREFIX} purchase_id={self.id}'
         return f'{marker}\n{base_note}'.strip()
+
+    def change_status(self, target_status, user):
+        valid_statuses = {value for value, _ in self.STATUS_CHOICES}
+        if self.status in self.FINAL_STATUSES:
+            raise ValidationError('Нельзя изменить финальный статус закупки.')
+        if target_status not in valid_statuses:
+            raise ValidationError('Неизвестный статус закупки.')
+        if target_status in self.FINAL_STATUSES:
+            raise ValidationError('Финальный статус устанавливается только штатным действием.')
+        if target_status == self.status:
+            return
+
+        if self.status == 'received' and target_status != 'received':
+            self.rollback_received_state(user, target_status=target_status)
+        elif self.status != 'received' and target_status == 'received':
+            self.receive_to_stock(user)
+        else:
+            self.status = target_status
+            self.save(update_fields=['status'])
+
+        fields = []
+        if target_status == 'draft':
+            self.assigned_driver = None
+            self.assigned_at = None
+            self.delivery_started_at = None
+            self.arrived_at = None
+            self.driver_note = ''
+            self.warehouse_note = ''
+            fields = [
+                'assigned_driver', 'assigned_at', 'delivery_started_at',
+                'arrived_at', 'driver_note', 'warehouse_note',
+            ]
+        elif target_status == 'confirmed':
+            self.delivery_started_at = None
+            self.arrived_at = None
+            fields = ['delivery_started_at', 'arrived_at']
+        elif target_status == 'assigned':
+            self.assigned_at = self.assigned_at or timezone.now()
+            fields = ['assigned_at']
+        elif target_status == 'in_transit':
+            self.delivery_started_at = self.delivery_started_at or timezone.now()
+            fields = ['delivery_started_at']
+        elif target_status == 'arrived':
+            self.arrived_at = self.arrived_at or timezone.now()
+            fields = ['arrived_at']
+        if fields:
+            self.save(update_fields=fields)
 
     def rollback_received_state(self, user, target_status='arrived'):
         if self.status != 'received':

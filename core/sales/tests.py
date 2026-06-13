@@ -1,6 +1,7 @@
 ﻿from datetime import date
 from decimal import Decimal
 
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from accounts.models import User
@@ -92,6 +93,60 @@ class SaleInvoiceApiTests(APITestCase):
             on_credit=True,
         )
         self.assertTrue(sale.on_credit)
+
+    def test_manager_can_change_non_final_sale_status_with_stock_rollback(self):
+        stock = Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('8.00'),
+        )
+        self.sale.unloaded_at = timezone.now()
+        self.sale.unloaded_by = self.user
+        self.sale.save(update_fields=['unloaded_at', 'unloaded_by'])
+
+        response = self.client.post(
+            f'/api/v1/sales/{self.sale.id}/set_status/',
+            {'status': 'draft'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        stock.refresh_from_db()
+        self.sale.refresh_from_db()
+        self.assertEqual(stock.quantity, Decimal('10.00'))
+        self.assertEqual(self.sale.status, 'draft')
+        self.assertIsNone(self.sale.unloaded_at)
+
+    def test_manager_can_delete_non_final_shipped_sale_and_restore_stock(self):
+        stock = Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('8.00'),
+        )
+        self.sale.unloaded_at = timezone.now()
+        self.sale.unloaded_by = self.user
+        self.sale.save(update_fields=['unloaded_at', 'unloaded_by'])
+
+        response = self.client.delete(f'/api/v1/sales/{self.sale.id}/')
+
+        self.assertEqual(response.status_code, 204)
+        stock.refresh_from_db()
+        self.assertEqual(stock.quantity, Decimal('10.00'))
+        self.assertFalse(Sale.objects.filter(pk=self.sale.pk).exists())
+
+    def test_final_sale_status_cannot_be_changed_or_deleted(self):
+        self.sale.status = 'completed'
+        self.sale.save(update_fields=['status'])
+
+        status_response = self.client.post(
+            f'/api/v1/sales/{self.sale.id}/set_status/',
+            {'status': 'draft'},
+            format='json',
+        )
+        delete_response = self.client.delete(f'/api/v1/sales/{self.sale.id}/')
+
+        self.assertEqual(status_response.status_code, 400)
+        self.assertEqual(delete_response.status_code, 400)
 
     def test_sales_my_deliveries_endpoint_returns_sales_list(self):
         response = self.client.get('/api/v1/sales/my_deliveries/')
@@ -338,9 +393,12 @@ class RetailBarcodeSaleApiTests(APITestCase):
         response = self.client.post('/api/v1/sales/', payload, format='json')
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn('items', response.data)
-        self.assertIn('13.00', str(response.data['items']))
-        self.assertIn('12.50', str(response.data['items']))
+        self.assertEqual(response.data['code'], 'insufficient_stock')
+        self.assertEqual(response.data['detail'], 'Недостаточно товара на складе.')
+        self.assertEqual(response.data['items'][0]['product_id'], self.product.id)
+        self.assertEqual(response.data['items'][0]['available'], '12.50')
+        self.assertEqual(response.data['items'][0]['required'], '13.00')
+        self.assertEqual(response.data['items'][0]['missing'], '0.50')
 
     def test_confirm_blocks_sale_when_fractional_stock_is_insufficient(self):
         sale = Sale.objects.create(
@@ -361,9 +419,37 @@ class RetailBarcodeSaleApiTests(APITestCase):
         response = self.client.post(f'/api/v1/sales/{sale.id}/confirm/')
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn('items', response.data)
-        self.assertIn('12.50', str(response.data['items']))
-        self.assertIn('13.00', str(response.data['items']))
+        self.assertEqual(response.data['code'], 'insufficient_stock')
+        self.assertEqual(response.data['items'][0]['available'], '12.50')
+        self.assertEqual(response.data['items'][0]['required'], '13.00')
+        self.assertEqual(response.data['items'][0]['missing'], '0.50')
+
+    def test_set_status_returns_normalized_insufficient_stock_error(self):
+        sale = Sale.objects.create(
+            date=date(2026, 5, 16),
+            company=self.company,
+            customer=self.customer,
+            warehouse=self.warehouse,
+            created_by=self.user,
+        )
+        SaleItem.objects.create(
+            sale=sale,
+            product=self.product,
+            quantity=Decimal('13.00'),
+            price=Decimal('480.00'),
+        )
+
+        response = self.client.post(
+            f'/api/v1/sales/{sale.id}/set_status/',
+            {'status': 'shipped'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'insufficient_stock')
+        self.assertEqual(response.data['items'][0]['product_name'], self.product.name)
+        self.assertEqual(response.data['items'][0]['unit'], self.product.unit)
+        self.assertEqual(response.data['items'][0]['missing'], '0.50')
 
     def test_manager_can_run_full_sale_cycle_without_assigned_agent(self):
         create_payload = {

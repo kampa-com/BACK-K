@@ -5,39 +5,12 @@ from django.utils import timezone
 from companies.utils import get_default_company
 from products.models import Product, ProductPackage
 from sales.models import Sale, SaleExpense, SaleItem, SaleItemPackage, SaleReturn, SaleReturnItem
+from sales.stock import validate_stock_availability
 from warehouses.models import Stock
 
 
 def validate_sale_stock_availability(warehouse, items_data):
-    if not warehouse or not items_data:
-        return
-
-    requested_by_product = {}
-    for item_data in items_data:
-        product = item_data['product']
-        requested_by_product[product.id] = requested_by_product.get(product.id, 0) + item_data['quantity']
-
-    stock_by_product = {
-        stock.product_id: stock
-        for stock in Stock.objects.filter(
-            warehouse=warehouse,
-            product_id__in=requested_by_product.keys(),
-        ).select_related('product')
-    }
-
-    errors = {}
-    for product_id, requested_quantity in requested_by_product.items():
-        stock = stock_by_product.get(product_id)
-        available_quantity = stock.available if stock else 0
-        if requested_quantity > available_quantity:
-            product = stock.product if stock else Product.objects.get(pk=product_id)
-            errors[str(product_id)] = (
-                f'Недостаточно остатка для товара "{product.name}". '
-                f'Доступно: {available_quantity:.2f}, требуется: {requested_quantity:.2f}.'
-            )
-
-    if errors:
-        raise serializers.ValidationError({'items': errors})
+    validate_stock_availability(warehouse, items_data)
 
 
 def get_visible_company_ids_for_user(user):
@@ -207,7 +180,7 @@ class SaleSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at', 'created_by', 'created_by_name', 'items'
         )
         read_only_fields = (
-            'id', 'number', 'delivery_status', 'delivered_at',
+            'id', 'number', 'status', 'delivery_status', 'delivered_at',
             'delivery_checked_at', 'delivery_confirmed_by',
             'delivery_note', 'unloaded_at', 'unloaded_by',
             'assigned_driver',
@@ -347,6 +320,15 @@ class SaleSerializer(serializers.ModelSerializer):
             instance.calculate_total()
 
         return instance
+
+
+class SaleStatusSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(
+        choices=[
+            choice for choice in Sale.STATUS_CHOICES
+            if choice[0] not in Sale.FINAL_STATUSES
+        ]
+    )
 
 
 class SaleListSerializer(serializers.ModelSerializer):

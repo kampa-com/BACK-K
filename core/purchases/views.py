@@ -21,6 +21,7 @@ from purchases.serializers import (
     AssignDriverSerializer,
     SupplierReturnSerializer,
     SupplierReturnListSerializer,
+    PurchaseStatusSerializer,
     build_supplier_driver_note,
     update_supplier_driver_note,
 )
@@ -82,12 +83,19 @@ class PurchaseViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Удалять закупки может только менеджер'}, status=status.HTTP_403_FORBIDDEN)
 
         purchase = self.get_object()
+        if purchase.status in Purchase.FINAL_STATUSES:
+            return Response(
+                {'detail': 'Нельзя удалить закупку с финальным статусом.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             if purchase.status == 'received':
                 purchase.rollback_received_state(
                     request.user,
-                    target_status='arrived' if purchase.arrived_at else 'confirmed',
+                    target_status='draft',
                 )
+            for payment in list(purchase.payments.all()):
+                payment.delete()
             self.perform_destroy(purchase)
         except ValidationError as exc:
             detail = exc.message_dict if hasattr(exc, 'message_dict') else exc.messages
@@ -98,6 +106,24 @@ class PurchaseViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'])
+    def set_status(self, request, pk=None):
+        if request.user.role not in MANAGER_ROLES:
+            return Response(
+                {'detail': 'Менять статус закупки может только менеджер.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        purchase = self.get_object()
+        serializer = PurchaseStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            purchase.change_status(serializer.validated_data['status'], request.user)
+        except ValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, 'message_dict') else exc.messages
+            return Response({'detail': detail}, status=status.HTTP_400_BAD_REQUEST)
+        purchase.refresh_from_db()
+        return Response(PurchaseSerializer(purchase, context={'request': request}).data)
 
     @action(detail=True, methods=['post'])
     def confirm(self, request, pk=None):
