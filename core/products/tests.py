@@ -4,7 +4,10 @@ from rest_framework.test import APITestCase
 
 from accounts.models import User
 from companies.models import Company
-from products.models import Product
+from counterparties.models import Supplier
+from products.models import Product, ProductPackage
+from purchases.models import Purchase, PurchaseItem
+from sales.models import Sale, SaleItem
 from warehouses.models import Stock, Warehouse
 
 
@@ -31,6 +34,12 @@ class ProductPackageApiTests(APITestCase):
             created_by=self.manager,
         )
         self.client.force_authenticate(self.manager)
+        self.supplier = Supplier.objects.create(
+            name='Products Supplier',
+            company=self.company,
+            phone='+996555303030',
+            created_by=self.manager,
+        )
 
     def test_product_can_be_created_with_packages(self):
         response = self.client.post(
@@ -81,3 +90,104 @@ class ProductPackageApiTests(APITestCase):
         self.assertEqual(product.warehouse_id, self.warehouse.id)
         self.assertEqual(stock.quantity, Decimal('0.00'))
         self.assertEqual(stock.reserved, Decimal('0.00'))
+
+    def test_product_update_keeps_existing_package_record(self):
+        product = Product.objects.create(
+            name='Editable Product',
+            sku='EDIT-1',
+            warehouse=self.warehouse,
+            unit='pcs',
+            company=self.company,
+            purchase_price=Decimal('11.00'),
+            selling_price=Decimal('17.00'),
+            created_by=self.manager,
+        )
+        package = ProductPackage.objects.create(
+            product=product,
+            name='Box',
+            code='box',
+            units_count=Decimal('12.00'),
+            purchase_price=Decimal('100.00'),
+            selling_price=Decimal('150.00'),
+        )
+
+        response = self.client.patch(
+            f'/api/v1/products/{product.id}/',
+            {
+                'name': 'Editable Product Renamed',
+                'packages': [
+                    {
+                        'id': package.id,
+                        'name': 'Big Box',
+                        'code': 'box',
+                        'units_count': '12.00',
+                        'purchase_price': '100.00',
+                        'selling_price': '150.00',
+                        'is_active': True,
+                    }
+                ],
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        product.refresh_from_db()
+        package.refresh_from_db()
+        self.assertEqual(product.name, 'Editable Product Renamed')
+        self.assertEqual(package.name, 'Big Box')
+        self.assertEqual(product.packages.count(), 1)
+
+    def test_product_delete_deactivates_product_when_it_is_used_in_documents(self):
+        product = Product.objects.create(
+            name='Busy Product',
+            sku='BUSY-1',
+            warehouse=self.warehouse,
+            unit='pcs',
+            company=self.company,
+            purchase_price=Decimal('11.00'),
+            selling_price=Decimal('17.00'),
+            created_by=self.manager,
+        )
+        package = ProductPackage.objects.create(
+            product=product,
+            name='Busy Box',
+            code='busy-box',
+            units_count=Decimal('12.00'),
+            purchase_price=Decimal('100.00'),
+            selling_price=Decimal('150.00'),
+        )
+        sale = Sale.objects.create(
+            number='S-PROD-001',
+            date='2026-06-13',
+            company=self.company,
+            warehouse=self.warehouse,
+            created_by=self.manager,
+        )
+        SaleItem.objects.create(
+            sale=sale,
+            product=product,
+            quantity=Decimal('1.00'),
+            price=Decimal('17.00'),
+        )
+        purchase = Purchase.objects.create(
+            number='P-PROD-001',
+            date='2026-06-13',
+            company=self.company,
+            supplier=self.supplier,
+            warehouse=self.warehouse,
+            created_by=self.manager,
+        )
+        PurchaseItem.objects.create(
+            purchase=purchase,
+            product=product,
+            quantity=Decimal('1.00'),
+            price=Decimal('11.00'),
+        )
+
+        response = self.client.delete(f'/api/v1/products/{product.id}/')
+
+        self.assertEqual(response.status_code, 204)
+        product.refresh_from_db()
+        package.refresh_from_db()
+        self.assertFalse(product.is_active)
+        self.assertFalse(package.is_active)

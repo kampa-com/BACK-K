@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import serializers
 
 from companies.utils import get_default_company
@@ -37,6 +38,8 @@ class CategoryListSerializer(serializers.ModelSerializer):
 
 
 class ProductPackageSerializer(serializers.ModelSerializer):
+    id = serializers.IntegerField(required=False)
+
     class Meta:
         model = ProductPackage
         fields = (
@@ -44,7 +47,6 @@ class ProductPackageSerializer(serializers.ModelSerializer):
             'purchase_price', 'selling_price', 'vip_price', 'regional_price',
             'is_active'
         )
-        read_only_fields = ('id',)
 
     def validate_units_count(self, value):
         if value <= 0:
@@ -94,23 +96,45 @@ class ProductSerializer(serializers.ModelSerializer):
         packages_data = validated_data.pop('packages', [])
         validated_data['created_by'] = self.context['request'].user
         validated_data.setdefault('company', get_default_company())
-        product = super().create(validated_data)
-        self._ensure_stock_row(product)
-        self._save_packages(product, packages_data)
+        with transaction.atomic():
+            product = super().create(validated_data)
+            self._ensure_stock_row(product)
+            self._sync_packages(product, packages_data)
         return product
 
     def update(self, instance, validated_data):
         packages_data = validated_data.pop('packages', None)
-        product = super().update(instance, validated_data)
-        self._ensure_stock_row(product)
-        if packages_data is not None:
-            product.packages.all().delete()
-            self._save_packages(product, packages_data)
+        with transaction.atomic():
+            product = super().update(instance, validated_data)
+            self._ensure_stock_row(product)
+            if packages_data is not None:
+                self._sync_packages(product, packages_data)
         return product
 
-    def _save_packages(self, product, packages_data):
+    def _sync_packages(self, product, packages_data):
+        existing_packages = {package.id: package for package in product.packages.all()}
+        seen_ids = set()
+
         for package_data in packages_data:
-            ProductPackage.objects.create(product=product, **package_data)
+            package_id = package_data.pop('id', None)
+            if package_id is None:
+                ProductPackage.objects.create(product=product, **package_data)
+                continue
+
+            package = existing_packages.get(package_id)
+            if package is None:
+                raise serializers.ValidationError({
+                    'packages': f'Упаковка {package_id} не принадлежит этому товару.'
+                })
+
+            seen_ids.add(package_id)
+            for attr, value in package_data.items():
+                setattr(package, attr, value)
+            package.save()
+
+        for package_id, package in existing_packages.items():
+            if package_id not in seen_ids:
+                package.delete()
 
     def _ensure_stock_row(self, product):
         if product.warehouse_id:
