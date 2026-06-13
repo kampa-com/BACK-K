@@ -137,6 +137,50 @@ class ProductPackageApiTests(APITestCase):
         self.assertEqual(package.name, 'Big Box')
         self.assertEqual(product.packages.count(), 1)
 
+    def test_product_update_without_package_id_updates_existing_package_by_name(self):
+        product = Product.objects.create(
+            name='Editable Product Without Package Id',
+            sku='EDIT-2',
+            warehouse=self.warehouse,
+            unit='pcs',
+            company=self.company,
+            purchase_price=Decimal('11.00'),
+            selling_price=Decimal('17.00'),
+            created_by=self.manager,
+        )
+        package = ProductPackage.objects.create(
+            product=product,
+            name='Box',
+            code='box',
+            units_count=Decimal('12.00'),
+            purchase_price=Decimal('100.00'),
+            selling_price=Decimal('150.00'),
+        )
+
+        response = self.client.patch(
+            f'/api/v1/products/{product.id}/',
+            {
+                'packages': [
+                    {
+                        'name': 'Box',
+                        'code': 'new-box-code',
+                        'units_count': '12.00',
+                        'purchase_price': '110.00',
+                        'selling_price': '160.00',
+                        'is_active': True,
+                    }
+                ],
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        package.refresh_from_db()
+        self.assertEqual(package.id, product.packages.get().id)
+        self.assertEqual(package.code, 'new-box-code')
+        self.assertEqual(package.purchase_price, Decimal('110.00'))
+        self.assertEqual(product.packages.count(), 1)
+
     def test_product_delete_deactivates_product_when_it_is_used_in_documents(self):
         product = Product.objects.create(
             name='Busy Product',

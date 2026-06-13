@@ -9,14 +9,22 @@ from .models import Category, Product, ProductPackage
 
 class CategorySerializer(serializers.ModelSerializer):
     """Serializer for Category model"""
+
     parent_name = serializers.CharField(source='parent.name', read_only=True)
     children_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Category
         fields = (
-            'id', 'name', 'description', 'parent', 'parent_name',
-            'company', 'is_active', 'created_at', 'children_count'
+            'id',
+            'name',
+            'description',
+            'parent',
+            'parent_name',
+            'company',
+            'is_active',
+            'created_at',
+            'children_count',
         )
         read_only_fields = ('id', 'created_at', 'company')
 
@@ -30,6 +38,7 @@ class CategorySerializer(serializers.ModelSerializer):
 
 class CategoryListSerializer(serializers.ModelSerializer):
     """Simplified serializer for category list"""
+
     parent_name = serializers.CharField(source='parent.name', read_only=True)
 
     class Meta:
@@ -43,19 +52,29 @@ class ProductPackageSerializer(serializers.ModelSerializer):
     class Meta:
         model = ProductPackage
         fields = (
-            'id', 'name', 'code', 'barcode', 'units_count',
-            'purchase_price', 'selling_price', 'vip_price', 'regional_price',
-            'is_active'
+            'id',
+            'name',
+            'code',
+            'barcode',
+            'units_count',
+            'purchase_price',
+            'selling_price',
+            'vip_price',
+            'regional_price',
+            'is_active',
         )
 
     def validate_units_count(self, value):
         if value <= 0:
-            raise serializers.ValidationError('РљРѕР»РёС‡РµСЃС‚РІРѕ РµРґРёРЅРёС† РІ СѓРїР°РєРѕРІРєРµ РґРѕР»Р¶РЅРѕ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ РЅСѓР»СЏ.')
+            raise serializers.ValidationError(
+                'Р С™Р С•Р В»Р С‘РЎвЂЎР ВµРЎРѓРЎвЂљР Р†Р С• Р ВµР Т‘Р С‘Р Р…Р С‘РЎвЂ  Р Р† РЎС“Р С—Р В°Р С”Р С•Р Р†Р С”Р Вµ Р Т‘Р С•Р В»Р В¶Р Р…Р С• Р В±РЎвЂ№РЎвЂљРЎРЉ Р В±Р С•Р В»РЎРЉРЎв‚¬Р Вµ Р Р…РЎС“Р В»РЎРЏ.'
+            )
         return value
 
 
 class ProductSerializer(serializers.ModelSerializer):
     """Serializer for Product model"""
+
     category_name = serializers.CharField(source='category.name', read_only=True)
     company_name = serializers.CharField(source='company.name', read_only=True)
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
@@ -67,20 +86,41 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = (
-            'id', 'name', 'sku', 'barcode', 'category', 'category_name',
-            'company', 'company_name', 'warehouse', 'warehouse_name',
-            'description', 'unit', 'unit_display',
-            'purchase_price', 'selling_price', 'vip_price', 'regional_price',
-            'margin', 'min_stock',
-            'image', 'is_active', 'created_at', 'updated_at',
-            'created_by', 'created_by_name', 'packages'
+            'id',
+            'name',
+            'sku',
+            'barcode',
+            'category',
+            'category_name',
+            'company',
+            'company_name',
+            'warehouse',
+            'warehouse_name',
+            'description',
+            'unit',
+            'unit_display',
+            'purchase_price',
+            'selling_price',
+            'vip_price',
+            'regional_price',
+            'margin',
+            'min_stock',
+            'image',
+            'is_active',
+            'created_at',
+            'updated_at',
+            'created_by',
+            'created_by_name',
+            'packages',
         )
         read_only_fields = ('id', 'created_at', 'updated_at', 'created_by', 'company')
 
     def validate(self, attrs):
         warehouse = attrs.get('warehouse', getattr(self.instance, 'warehouse', None))
         if not warehouse:
-            raise serializers.ValidationError({'warehouse': 'Р”Р»СЏ С‚РѕРІР°СЂР° РЅСѓР¶РЅРѕ РІС‹Р±СЂР°С‚СЊ СЃРєР»Р°Рґ.'})
+            raise serializers.ValidationError(
+                {'warehouse': 'Р вЂќР В»РЎРЏ РЎвЂљР С•Р Р†Р В°РЎР‚Р В° Р Р…РЎС“Р В¶Р Р…Р С• Р Р†РЎвЂ№Р В±РЎР‚Р В°РЎвЂљРЎРЉ РЎРѓР С”Р В»Р В°Р Т‘.'}
+            )
 
         company = attrs.get('company')
         if company is None and self.instance is not None:
@@ -89,7 +129,9 @@ class ProductSerializer(serializers.ModelSerializer):
             company = get_default_company()
 
         if company and warehouse.company_id != company.id:
-            raise serializers.ValidationError({'warehouse': 'Склад должен принадлежать той же компании, что и товар.'})
+            raise serializers.ValidationError(
+                {'warehouse': 'РЎРєР»Р°Рґ РґРѕР»Р¶РµРЅ РїСЂРёРЅР°РґР»РµР¶Р°С‚СЊ С‚РѕР№ Р¶Рµ РєРѕРјРїР°РЅРёРё, С‡С‚Рѕ Рё С‚РѕРІР°СЂ.'}
+            )
         return attrs
 
     def create(self, validated_data):
@@ -113,24 +155,42 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def _sync_packages(self, product, packages_data):
         existing_packages = {package.id: package for package in product.packages.all()}
+        existing_packages_by_name = {package.name: package for package in product.packages.all()}
         seen_ids = set()
 
         for package_data in packages_data:
             package_id = package_data.pop('id', None)
-            if package_id is None:
-                ProductPackage.objects.create(product=product, **package_data)
-                continue
+            package_name = package_data.get('name')
 
-            package = existing_packages.get(package_id)
-            if package is None:
-                raise serializers.ValidationError({
-                    'packages': f'Упаковка {package_id} не принадлежит этому товару.'
-                })
+            if package_id is not None:
+                package = existing_packages.get(package_id)
+                if package is None:
+                    raise serializers.ValidationError(
+                        {'packages': f'РЈРїР°РєРѕРІРєР° {package_id} РЅРµ РїСЂРёРЅР°РґР»РµР¶РёС‚ СЌС‚РѕРјСѓ С‚РѕРІР°СЂСѓ.'}
+                    )
+            else:
+                package = existing_packages_by_name.get(package_name)
+                if package is None:
+                    package = ProductPackage.objects.create(product=product, **package_data)
+                    existing_packages[package.id] = package
+                    existing_packages_by_name[package.name] = package
+                    seen_ids.add(package.id)
+                    continue
 
-            seen_ids.add(package_id)
+            duplicate_package = existing_packages_by_name.get(package_name)
+            if package_name and duplicate_package is not None and duplicate_package.id != package.id:
+                raise serializers.ValidationError(
+                    {'packages': f'РЈ С‚РѕРІР°СЂР° СѓР¶Рµ РµСЃС‚СЊ СѓРїР°РєРѕРІРєР° СЃ РЅР°Р·РІР°РЅРёРµРј "{package_name}".'}
+                )
+
+            old_name = package.name
             for attr, value in package_data.items():
                 setattr(package, attr, value)
             package.save()
+            seen_ids.add(package.id)
+            if old_name != package.name:
+                existing_packages_by_name.pop(old_name, None)
+            existing_packages_by_name[package.name] = package
 
         for package_id, package in existing_packages.items():
             if package_id not in seen_ids:
@@ -146,6 +206,7 @@ class ProductSerializer(serializers.ModelSerializer):
 
 class ProductListSerializer(serializers.ModelSerializer):
     """Simplified serializer for product list"""
+
     category_name = serializers.CharField(source='category.name', read_only=True)
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     unit_display = serializers.CharField(source='get_unit_display', read_only=True)
@@ -157,10 +218,24 @@ class ProductListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = (
-            'id', 'name', 'sku', 'barcode', 'category_name', 'unit', 'unit_display',
-            'warehouse', 'warehouse_name', 'purchase_price', 'selling_price',
-            'vip_price', 'regional_price', 'is_active', 'packages',
-            'total_stock', 'reserved_stock', 'available_stock'
+            'id',
+            'name',
+            'sku',
+            'barcode',
+            'category_name',
+            'unit',
+            'unit_display',
+            'warehouse',
+            'warehouse_name',
+            'purchase_price',
+            'selling_price',
+            'vip_price',
+            'regional_price',
+            'is_active',
+            'packages',
+            'total_stock',
+            'reserved_stock',
+            'available_stock',
         )
 
     def _get_stock_totals(self, obj):
@@ -193,6 +268,7 @@ class ProductListSerializer(serializers.ModelSerializer):
 
 class ProductDetailSerializer(ProductSerializer):
     """Detailed serializer for product with additional info"""
+
     category = CategorySerializer(read_only=True)
     total_stock = serializers.SerializerMethodField()
 
@@ -202,5 +278,6 @@ class ProductDetailSerializer(ProductSerializer):
     def get_total_stock(self, obj):
         """Get total stock across all warehouses"""
         from django.db.models import Sum
+
         total = obj.stocks.aggregate(total=Sum('quantity'))['total']
         return total or 0
