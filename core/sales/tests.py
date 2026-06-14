@@ -24,6 +24,14 @@ class SaleInvoiceApiTests(APITestCase):
             last_name='Manager',
             role='manager',
         )
+        self.agent = User.objects.create_user(
+            email='agent-invoice@example.com',
+            password='testpass123',
+            first_name='Invoice',
+            last_name='Agent',
+            phone='+996555222333',
+            role='agent',
+        )
         self.company = Company.objects.create(
             name='Kampa',
             legal_name='Kampa LLC',
@@ -35,7 +43,10 @@ class SaleInvoiceApiTests(APITestCase):
         self.customer = Customer.objects.create(
             name='Test Customer',
             company=self.company,
+            inn='987654321',
+            contact_person='Customer Contact',
             phone='+996555111111',
+            email='customer@example.com',
             created_by=self.user,
         )
         self.warehouse = Warehouse.objects.create(
@@ -58,7 +69,8 @@ class SaleInvoiceApiTests(APITestCase):
             customer=self.customer,
             warehouse=self.warehouse,
             status='shipped',
-            delivery_responsible_type='pickup',
+            delivery_responsible_type='agent',
+            assigned_agent=self.agent,
             created_by=self.user,
         )
         SaleItem.objects.create(
@@ -77,6 +89,14 @@ class SaleInvoiceApiTests(APITestCase):
         self.assertEqual(response.data['document_type'], 'sale_delivery')
         self.assertTrue(response.data['title'])
         self.assertEqual(response.data['counterparty']['name'], self.customer.name)
+        self.assertEqual(response.data['counterparty']['inn'], self.customer.inn)
+        self.assertEqual(response.data['counterparty']['contact_person'], self.customer.contact_person)
+        self.assertEqual(response.data['counterparty']['phone'], self.customer.phone)
+        self.assertEqual(response.data['counterparty']['email'], self.customer.email)
+        self.assertEqual(response.data['agent']['full_name'], self.agent.get_full_name())
+        self.assertEqual(response.data['agent']['phone'], self.agent.phone)
+        self.assertEqual(response.data['agent']['email'], self.agent.email)
+        self.assertEqual(response.data['agent']['inn'], '')
         self.assertEqual(response.data['warehouse']['name'], self.warehouse.name)
         self.assertEqual(response.data['total_amount'], '50.00')
         self.assertEqual(len(response.data['items']), 1)
@@ -645,6 +665,83 @@ class RetailBarcodeSaleApiTests(APITestCase):
         new_item = next(item for item in response.data['items'] if item['product'] == second_product.id)
         self.assertEqual(updated_existing_item['price'], '123.00')
         self.assertEqual(new_item['price'], '70.00')
+
+    def test_draft_sale_reserves_stock_and_releases_it_when_item_removed(self):
+        response = self.client.post(
+            '/api/v1/sales/',
+            {
+                'date': '2026-05-16',
+                'customer': self.customer.id,
+                'warehouse': self.warehouse.id,
+                'payment_type': 'cash',
+                'delivery_responsible_type': 'pickup',
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '2.00',
+                    }
+                ]
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        self.assertEqual(stock.quantity, Decimal('12.50'))
+        self.assertEqual(stock.reserved, Decimal('2.00'))
+
+        sale_id = response.data['id']
+        patch_response = self.client.patch(
+            f'/api/v1/sales/{sale_id}/',
+            {
+                'items': [],
+            },
+            format='json',
+        )
+
+        self.assertEqual(patch_response.status_code, 200)
+        stock.refresh_from_db()
+        self.assertEqual(stock.quantity, Decimal('12.50'))
+        self.assertEqual(stock.reserved, Decimal('0.00'))
+
+    def test_sale_update_restores_stock_when_item_removed_from_shipped_sale(self):
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        stock.quantity = Decimal('8.00')
+        stock.save(update_fields=['quantity', 'updated_at'])
+
+        sale = Sale.objects.create(
+            date=date(2026, 5, 16),
+            company=self.company,
+            customer=self.customer,
+            warehouse=self.warehouse,
+            created_by=self.user,
+            delivery_responsible_type='pickup',
+            status='shipped',
+            unloaded_at=timezone.now(),
+            unloaded_by=self.user,
+        )
+        sale_item = SaleItem.objects.create(
+            sale=sale,
+            product=self.product,
+            quantity=Decimal('2.00'),
+            price=Decimal('123.00'),
+        )
+        sale.calculate_total()
+
+        response = self.client.patch(
+            f'/api/v1/sales/{sale.id}/',
+            {
+                'items': [],
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        stock.refresh_from_db()
+        sale.refresh_from_db()
+        self.assertEqual(stock.quantity, Decimal('10.00'))
+        self.assertEqual(sale.items.count(), 0)
+        self.assertEqual(sale.total_amount, Decimal('0.00'))
 
     def test_invoice_returns_package_fields_for_sale_item(self):
         package = ProductPackage.objects.create(

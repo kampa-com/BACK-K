@@ -8,6 +8,7 @@ from django.utils import timezone
 class Sale(models.Model):
     """Sale document"""
     FINAL_STATUSES = {'completed', 'cancelled'}
+    STOCK_RESERVED_STATUSES = {'draft', 'confirmed'}
     STOCK_WRITTEN_OFF_STATUSES = {
         'shipped', 'delivered', 'payment_pending', 'payment_rejected', 'completed'
     }
@@ -215,13 +216,54 @@ class Sale(models.Model):
 
     def delete(self, *args, **kwargs):
         sale_id = self.id
-        super().delete(*args, **kwargs)
+        with transaction.atomic():
+            if self.is_stock_reserved:
+                self._release_reserved_stock()
+            super().delete(*args, **kwargs)
         from counterparties.models import DebtEntry
         DebtEntry.delete_for_source('sale', sale_id)
 
     @property
     def is_stock_written_off(self):
         return self.unloaded_at is not None or self.status in self.STOCK_WRITTEN_OFF_STATUSES
+
+    @property
+    def is_stock_reserved(self):
+        return self.status in self.STOCK_RESERVED_STATUSES
+
+    def item_quantities_by_product(self):
+        return {
+            row['product']: row['quantity']
+            for row in self.items.values('product').annotate(quantity=Sum('quantity'))
+        }
+
+    def _release_reserved_stock(self):
+        from warehouses.models import Stock
+
+        for product_id, quantity in self.item_quantities_by_product().items():
+            stock, _ = Stock.objects.select_for_update().get_or_create(
+                product_id=product_id,
+                warehouse=self.warehouse,
+            )
+            stock.reserved = max(0, stock.reserved - quantity)
+            stock.save(update_fields=['reserved', 'updated_at'])
+
+    def _reserve_stock(self):
+        from warehouses.models import Stock
+        from sales.stock import validate_stock_availability
+
+        items = list(self.items.select_related('product'))
+        validate_stock_availability(
+            self.warehouse,
+            [{'product': item.product, 'quantity': item.quantity} for item in items],
+        )
+        for product_id, quantity in self.item_quantities_by_product().items():
+            stock, _ = Stock.objects.select_for_update().get_or_create(
+                product_id=product_id,
+                warehouse=self.warehouse,
+            )
+            stock.reserved += quantity
+            stock.save(update_fields=['reserved', 'updated_at'])
 
     def change_status(self, target_status, user):
         valid_statuses = {value for value, _ in self.STATUS_CHOICES}
@@ -236,6 +278,8 @@ class Sale(models.Model):
 
         from warehouses.models import Stock, StockMovement
 
+        current_reserved = self.is_stock_reserved
+        target_reserved = target_status in self.STOCK_RESERVED_STATUSES
         target_writes_off_stock = target_status in self.STOCK_WRITTEN_OFF_STATUSES
         with transaction.atomic():
             if self.is_stock_written_off and not target_writes_off_stock:
@@ -256,33 +300,32 @@ class Sale(models.Model):
                         note=f'Смена статуса продажи {self.number} на {target_status}',
                         created_by=user,
                     )
+                    if target_reserved:
+                        stock.reserved += item.quantity
+                        stock.save(update_fields=['quantity', 'reserved', 'updated_at'])
                 self.unloaded_at = None
                 self.unloaded_by = None
 
             elif not self.is_stock_written_off and target_writes_off_stock:
-                items = list(self.items.select_related('product'))
-                from sales.stock import validate_stock_availability
-
-                validate_stock_availability(
-                    self.warehouse,
-                    [
-                        {'product': item.product, 'quantity': item.quantity}
-                        for item in items
-                    ],
-                )
                 required_by_product = {}
-                for item in items:
+                for item in self.items.select_related('product'):
                     required_by_product[item.product_id] = (
                         required_by_product.get(item.product_id, 0) + item.quantity
                     )
 
                 for product_id, required_quantity in required_by_product.items():
-                    stock = Stock.objects.select_for_update().get(
+                    stock, _ = Stock.objects.select_for_update().get_or_create(
                         product_id=product_id,
                         warehouse=self.warehouse,
                     )
+                    if stock.quantity < required_quantity:
+                        raise ValidationError('Недостаточно товара на складе для смены статуса продажи.')
                     stock.quantity -= required_quantity
-                    stock.save(update_fields=['quantity', 'updated_at'])
+                    if current_reserved:
+                        stock.reserved = max(0, stock.reserved - required_quantity)
+                        stock.save(update_fields=['quantity', 'reserved', 'updated_at'])
+                    else:
+                        stock.save(update_fields=['quantity', 'updated_at'])
                     StockMovement.objects.create(
                         product_id=product_id,
                         warehouse=self.warehouse,
@@ -295,6 +338,10 @@ class Sale(models.Model):
                     )
                 self.unloaded_at = timezone.now()
                 self.unloaded_by = user
+            elif current_reserved and not target_reserved:
+                self._release_reserved_stock()
+            elif not current_reserved and target_reserved:
+                self._reserve_stock()
 
             self.status = target_status
             if target_status in {'draft', 'confirmed'}:
@@ -354,6 +401,9 @@ class Sale(models.Model):
                         note=f'Отмена продажи {self.number}',
                         created_by=user,
                     )
+
+            elif self.is_stock_reserved:
+                self._release_reserved_stock()
 
             for payment in list(self.payments.all()):
                 payment.delete()

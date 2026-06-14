@@ -10,7 +10,7 @@ from django.db.models import Q
 from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
-from sales.stock import InsufficientStockError, validate_stock_availability
+from sales.stock import InsufficientStockError
 from sales.serializers import (
     SaleSerializer,
     SaleListSerializer,
@@ -339,21 +339,18 @@ class SaleViewSet(viewsets.ModelViewSet):
         from django.utils import timezone
         from warehouses.models import Stock, StockMovement
 
-        items = list(sale.items.select_related('product'))
-        try:
-            validate_stock_availability(
-                sale.warehouse,
-                [{'product': item.product, 'quantity': item.quantity} for item in items],
-            )
-        except InsufficientStockError as exc:
-            return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
-
-        for item in sale.items.all():
+        required_by_product = {}
+        items_by_product = {}
+        for item in sale.items.select_related('product'):
+            required_by_product[item.product_id] = required_by_product.get(item.product_id, 0) + item.quantity
+            items_by_product[item.product_id] = item
+        for product_id, required_quantity in required_by_product.items():
+            item = items_by_product[product_id]
             stock, created = Stock.objects.get_or_create(
                 product=item.product,
                 warehouse=sale.warehouse
             )
-            if stock.quantity < item.quantity:
+            if stock.quantity < required_quantity:
                 return Response(
                     {
                         'detail': (
@@ -363,14 +360,15 @@ class SaleViewSet(viewsets.ModelViewSet):
                     },
                     status=status.HTTP_400_BAD_REQUEST
                 )
-            stock.quantity -= item.quantity
-            stock.save()
+            stock.quantity -= required_quantity
+            stock.reserved = max(0, stock.reserved - required_quantity)
+            stock.save(update_fields=['quantity', 'reserved', 'updated_at'])
 
             StockMovement.objects.create(
                 product=item.product,
                 warehouse=sale.warehouse,
                 movement_type='out',
-                quantity=item.quantity,
+                quantity=required_quantity,
                 reference_type='sale',
                 reference_id=sale.id,
                 note=f'Продажа {sale.number}',

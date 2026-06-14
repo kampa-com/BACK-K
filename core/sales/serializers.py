@@ -1,4 +1,7 @@
 ﻿from rest_framework import serializers
+from decimal import Decimal
+
+from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
@@ -6,11 +9,37 @@ from companies.utils import get_default_company
 from products.models import Product, ProductPackage
 from sales.models import Sale, SaleExpense, SaleItem, SaleItemPackage, SaleReturn, SaleReturnItem
 from sales.stock import validate_stock_availability
-from warehouses.models import Stock
+from warehouses.models import Stock, StockMovement
 
 
-def validate_sale_stock_availability(warehouse, items_data):
-    validate_stock_availability(warehouse, items_data)
+def validate_sale_stock_availability(warehouse, items_data, instance=None):
+    if not instance or warehouse != instance.warehouse:
+        validate_stock_availability(warehouse, items_data)
+        return
+
+    existing_quantities = {
+        row['product']: row['quantity']
+        for row in instance.items.values('product').annotate(quantity=Sum('quantity'))
+    }
+    requested_quantities = {}
+    products = {}
+    for item in items_data:
+        product = item['product']
+        requested_quantities[product.id] = (
+            requested_quantities.get(product.id, Decimal('0.00')) + item['quantity']
+        )
+        products[product.id] = product
+
+    delta_items = []
+    for product_id, requested_quantity in requested_quantities.items():
+        delta_quantity = requested_quantity - existing_quantities.get(product_id, Decimal('0.00'))
+        if delta_quantity > 0:
+            delta_items.append({
+                'product': products[product_id],
+                'quantity': delta_quantity,
+            })
+
+    validate_stock_availability(warehouse, delta_items)
 
 
 def get_visible_company_ids_for_user(user):
@@ -256,7 +285,7 @@ class SaleSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'assigned_agent': 'Р С’Р С–Р ВµР Р…РЎвЂљ Р Р…Р Вµ Р СР С•Р В¶Р ВµРЎвЂљ Р Р…Р В°Р В·Р Р…Р В°РЎвЂЎР В°РЎвЂљРЎРЉ Р Т‘РЎР‚РЎС“Р С–Р С•Р С–Р С• Р В°Р С–Р ВµР Р…РЎвЂљР В° Р Р…Р В° РЎРѓР Р†Р С•РЎР‹ Р В·Р В°РЎРЏР Р†Р С”РЎС“.'})
 
         if items_data is not None:
-            validate_sale_stock_availability(warehouse, items_data)
+            validate_sale_stock_availability(warehouse, items_data, instance=self.instance)
 
         return attrs
 
@@ -269,63 +298,222 @@ class SaleSerializer(serializers.ModelSerializer):
         if customer and not validated_data.get('price_type'):
             validated_data['price_type'] = customer.price_type
 
-        sale = Sale.objects.create(**validated_data)
+        with transaction.atomic():
+            sale = Sale.objects.create(**validated_data)
 
-        for item_data in items_data:
-            package = item_data.pop('package', None)
-            package_quantity = item_data.pop('package_quantity', None)
-            package_price = item_data.pop('package_price', None)
-            if item_data.get('price') is None:
-                if package:
-                    selected_package_price = package_price if package_price is not None else package.get_price_for_type(sale.price_type)
-                    item_data['price'] = selected_package_price / package.units_count
-                else:
-                    item_data['price'] = item_data['product'].get_price_for_type(sale.price_type)
-            sale_item = SaleItem.objects.create(sale=sale, **item_data)
-            if package:
-                SaleItemPackage.objects.create(
-                    sale_item=sale_item,
-                    package=package,
-                    package_quantity=package_quantity,
-                )
-
-        sale.calculate_total()
-        return sale
-
-    def update(self, instance, validated_data):
-        items_data = validated_data.pop('items', None)
-        existing_items = {item.id: item for item in instance.items.select_related('product', 'package_selection__package')}
-
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
-        instance.save()
-
-        if items_data is not None:
-            instance.items.all().delete()
             for item_data in items_data:
-                sale_item_id = item_data.pop('id', None)
                 package = item_data.pop('package', None)
                 package_quantity = item_data.pop('package_quantity', None)
                 package_price = item_data.pop('package_price', None)
                 if item_data.get('price') is None:
-                    existing_item = existing_items.get(sale_item_id)
-                    if existing_item and existing_item.product_id == item_data['product'].id:
-                        item_data['price'] = existing_item.price
-                    elif package:
-                        selected_package_price = package_price if package_price is not None else package.get_price_for_type(instance.price_type)
+                    if package:
+                        selected_package_price = package_price if package_price is not None else package.get_price_for_type(sale.price_type)
                         item_data['price'] = selected_package_price / package.units_count
                     else:
-                        item_data['price'] = item_data['product'].get_price_for_type(instance.price_type)
-                sale_item = SaleItem.objects.create(sale=instance, **item_data)
+                        item_data['price'] = item_data['product'].get_price_for_type(sale.price_type)
+                sale_item = SaleItem.objects.create(sale=sale, **item_data)
                 if package:
                     SaleItemPackage.objects.create(
                         sale_item=sale_item,
                         package=package,
                         package_quantity=package_quantity,
                     )
-            instance.calculate_total()
+
+            if sale.is_stock_reserved:
+                self._sync_reserved_stock(
+                    instance=sale,
+                    previous_warehouse=None,
+                    previous_warehouse_id=None,
+                    previous_quantities={},
+                    new_quantities=sale.item_quantities_by_product(),
+                )
+
+            sale.calculate_total()
+        return sale
+
+    def update(self, instance, validated_data):
+        items_data = validated_data.pop('items', None)
+        existing_items = {item.id: item for item in instance.items.select_related('product', 'package_selection__package')}
+
+        previous_warehouse = instance.warehouse
+        previous_warehouse_id = instance.warehouse_id
+        stock_was_reserved = instance.is_stock_reserved
+        stock_was_written_off = instance.is_stock_written_off
+        previous_quantities = {}
+        warehouse_is_changing = 'warehouse' in validated_data
+        if (items_data is not None or warehouse_is_changing) and (stock_was_reserved or stock_was_written_off):
+            previous_quantities = instance.item_quantities_by_product()
+
+        with transaction.atomic():
+            for attr, value in validated_data.items():
+                setattr(instance, attr, value)
+            instance.save()
+
+            new_quantities = previous_quantities if previous_quantities else instance.item_quantities_by_product()
+            if items_data is not None:
+                instance.items.all().delete()
+                new_quantities = {}
+                for item_data in items_data:
+                    sale_item_id = item_data.pop('id', None)
+                    package = item_data.pop('package', None)
+                    package_quantity = item_data.pop('package_quantity', None)
+                    package_price = item_data.pop('package_price', None)
+                    if item_data.get('price') is None:
+                        existing_item = existing_items.get(sale_item_id)
+                        if existing_item and existing_item.product_id == item_data['product'].id:
+                            item_data['price'] = existing_item.price
+                        elif package:
+                            selected_package_price = package_price if package_price is not None else package.get_price_for_type(instance.price_type)
+                            item_data['price'] = selected_package_price / package.units_count
+                        else:
+                            item_data['price'] = item_data['product'].get_price_for_type(instance.price_type)
+                    sale_item = SaleItem.objects.create(sale=instance, **item_data)
+                    new_quantities[sale_item.product_id] = (
+                        new_quantities.get(sale_item.product_id, Decimal('0.00')) + sale_item.quantity
+                    )
+                    if package:
+                        SaleItemPackage.objects.create(
+                            sale_item=sale_item,
+                            package=package,
+                            package_quantity=package_quantity,
+                        )
+
+                if stock_was_written_off:
+                    self._sync_written_off_stock(
+                        instance=instance,
+                        previous_warehouse=previous_warehouse,
+                        previous_warehouse_id=previous_warehouse_id,
+                        previous_quantities=previous_quantities,
+                        new_quantities=new_quantities,
+                    )
+                elif stock_was_reserved:
+                    self._sync_reserved_stock(
+                        instance=instance,
+                        previous_warehouse=previous_warehouse,
+                        previous_warehouse_id=previous_warehouse_id,
+                        previous_quantities=previous_quantities,
+                        new_quantities=new_quantities,
+                    )
+
+            elif warehouse_is_changing and stock_was_reserved:
+                self._sync_reserved_stock(
+                    instance=instance,
+                    previous_warehouse=previous_warehouse,
+                    previous_warehouse_id=previous_warehouse_id,
+                    previous_quantities=previous_quantities,
+                    new_quantities=new_quantities,
+                )
+
+            if items_data is not None:
+                instance.calculate_total()
 
         return instance
+
+    def _sync_reserved_stock(
+        self,
+        *,
+        instance,
+        previous_warehouse,
+        previous_warehouse_id,
+        previous_quantities,
+        new_quantities,
+    ):
+        if previous_warehouse is not None:
+            for product_id, quantity in previous_quantities.items():
+                stock, _ = Stock.objects.select_for_update().get_or_create(
+                    product_id=product_id,
+                    warehouse=previous_warehouse,
+                )
+                stock.reserved = max(0, stock.reserved - quantity)
+                stock.save(update_fields=['reserved', 'updated_at'])
+
+        for product_id, quantity in new_quantities.items():
+            stock, _ = Stock.objects.select_for_update().get_or_create(
+                product_id=product_id,
+                warehouse=instance.warehouse,
+            )
+            stock.reserved += quantity
+            stock.save(update_fields=['reserved', 'updated_at'])
+
+    def _sync_written_off_stock(
+        self,
+        *,
+        instance,
+        previous_warehouse,
+        previous_warehouse_id,
+        previous_quantities,
+        new_quantities,
+    ):
+        request = self.context.get('request')
+        user = request.user if request else None
+
+        if instance.warehouse_id != previous_warehouse_id:
+            for product_id, quantity in previous_quantities.items():
+                stock, _ = Stock.objects.select_for_update().get_or_create(
+                    product_id=product_id,
+                    warehouse=previous_warehouse,
+                )
+                stock.quantity += quantity
+                stock.save(update_fields=['quantity', 'updated_at'])
+                StockMovement.objects.create(
+                    product_id=product_id,
+                    warehouse=previous_warehouse,
+                    movement_type='in',
+                    quantity=quantity,
+                    reference_type='sale_update',
+                    reference_id=instance.id,
+                    note=f'Возврат товара при смене склада продажи {instance.number}',
+                    created_by=user,
+                )
+
+            for product_id, quantity in new_quantities.items():
+                stock = Stock.objects.select_for_update().get(
+                    product_id=product_id,
+                    warehouse=instance.warehouse,
+                )
+                stock.quantity -= quantity
+                stock.save(update_fields=['quantity', 'updated_at'])
+                StockMovement.objects.create(
+                    product_id=product_id,
+                    warehouse=instance.warehouse,
+                    movement_type='out',
+                    quantity=quantity,
+                    reference_type='sale_update',
+                    reference_id=instance.id,
+                    note=f'Списание товара при смене склада продажи {instance.number}',
+                    created_by=user,
+                )
+            return
+
+        for product_id in set(previous_quantities) | set(new_quantities):
+            delta = new_quantities.get(product_id, Decimal('0.00')) - previous_quantities.get(product_id, Decimal('0.00'))
+            if delta == 0:
+                continue
+
+            stock, _ = Stock.objects.select_for_update().get_or_create(
+                product_id=product_id,
+                warehouse=instance.warehouse,
+            )
+            if delta > 0:
+                stock.quantity -= delta
+                movement_type = 'out'
+                movement_quantity = delta
+            else:
+                stock.quantity += abs(delta)
+                movement_type = 'in'
+                movement_quantity = abs(delta)
+            stock.save(update_fields=['quantity', 'updated_at'])
+
+            StockMovement.objects.create(
+                product_id=product_id,
+                warehouse=instance.warehouse,
+                movement_type=movement_type,
+                quantity=movement_quantity,
+                reference_type='sale_update',
+                reference_id=instance.id,
+                note=f'Корректировка позиций продажи {instance.number}',
+                created_by=user,
+            )
 
 
 class SaleStatusSerializer(serializers.Serializer):
@@ -631,6 +819,16 @@ class InvoiceWarehouseSerializer(serializers.Serializer):
     address = serializers.CharField(read_only=True)
 
 
+class InvoiceAgentSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    full_name = serializers.CharField(read_only=True)
+    first_name = serializers.CharField(read_only=True)
+    last_name = serializers.CharField(read_only=True)
+    phone = serializers.CharField(read_only=True)
+    email = serializers.EmailField(read_only=True)
+    inn = serializers.CharField(read_only=True)
+
+
 class SaleInvoiceItemSerializer(serializers.ModelSerializer):
     product_id = serializers.IntegerField(source='product.id', read_only=True)
     product_name = serializers.CharField(source='product.name', read_only=True)
@@ -677,6 +875,7 @@ class SaleInvoiceSerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     company = InvoiceCompanySerializer(read_only=True)
     counterparty = serializers.SerializerMethodField()
+    agent = serializers.SerializerMethodField()
     warehouse = InvoiceWarehouseSerializer(read_only=True)
     items = SaleInvoiceItemSerializer(many=True, read_only=True)
     balance = serializers.ReadOnlyField()
@@ -689,7 +888,7 @@ class SaleInvoiceSerializer(serializers.ModelSerializer):
         fields = (
             'document_type', 'title', 'id', 'number', 'date',
             'status', 'status_display', 'payment_type', 'on_credit', 'company', 'counterparty_label',
-            'counterparty', 'warehouse', 'items', 'total_amount',
+            'counterparty', 'agent', 'warehouse', 'items', 'total_amount',
             'paid_amount', 'balance', 'note', 'created_by_name',
             'created_at', 'generated_at', 'signatures'
         )
@@ -718,6 +917,22 @@ class SaleInvoiceSerializer(serializers.ModelSerializer):
                 'address': '',
             }
         return None
+
+    def get_agent(self, obj):
+        if not obj.assigned_agent_id:
+            return None
+
+        return InvoiceAgentSerializer(
+            {
+                'id': obj.assigned_agent.id,
+                'full_name': obj.assigned_agent.get_full_name(),
+                'first_name': obj.assigned_agent.first_name,
+                'last_name': obj.assigned_agent.last_name,
+                'phone': obj.assigned_agent.phone,
+                'email': obj.assigned_agent.email,
+                'inn': '',
+            }
+        ).data
 
     def get_generated_at(self, obj):
         return timezone.localtime(timezone.now())
