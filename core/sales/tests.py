@@ -1185,3 +1185,48 @@ class SaleCancellationApiTests(APITestCase):
         self.assertEqual(sale.status, 'cancelled')
         self.assertEqual(stock.quantity, Decimal('10.00'))
 
+    def test_sale_model_delete_rolls_back_written_off_stock_and_payments(self):
+        sale = Sale.objects.create(
+            date=date(2026, 5, 21),
+            company=self.company,
+            customer=self.customer,
+            warehouse=self.warehouse,
+            created_by=self.user,
+            delivery_responsible_type='pickup',
+        )
+        SaleItem.objects.create(
+            sale=sale,
+            product=self.product,
+            quantity=Decimal('2.00'),
+            price=Decimal('100.00'),
+        )
+        sale.calculate_total()
+
+        self.client.post(f'/api/v1/sales/{sale.id}/confirm/')
+        self.client.post(f'/api/v1/sales/{sale.id}/unload/')
+
+        payment = Payment.objects.create(
+            date=date(2026, 5, 21),
+            company=self.company,
+            cashbox=self.cashbox,
+            direction='in',
+            method='cash',
+            amount=Decimal('200.00'),
+            sale=sale,
+            created_by=self.user,
+        )
+
+        stock_before_delete = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        self.assertEqual(stock_before_delete.quantity, Decimal('8.00'))
+
+        sale.delete()
+
+        self.cashbox.refresh_from_db()
+        stock_after_delete = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        self.customer.refresh_from_db()
+        self.assertEqual(stock_after_delete.quantity, Decimal('10.00'))
+        self.assertEqual(self.cashbox.balance, Decimal('0.00'))
+        self.assertEqual(self.customer.balance, Decimal('0.00'))
+        self.assertFalse(Payment.objects.filter(id=payment.id).exists())
+        self.assertFalse(Sale.objects.filter(pk=sale.pk).exists())
+

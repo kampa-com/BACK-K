@@ -322,7 +322,14 @@ class Purchase(models.Model):
 
     def delete(self, *args, **kwargs):
         purchase_id = self.id
-        super().delete(*args, **kwargs)
+        with transaction.atomic():
+            if self.pk:
+                self.refresh_from_db()
+            if self.status == 'received':
+                self.rollback_received_state(self.received_by or self.created_by, target_status='draft')
+            for payment in list(self.payments.all()):
+                payment.delete()
+            super().delete(*args, **kwargs)
         from counterparties.models import DebtEntry
         DebtEntry.delete_for_source('purchase', purchase_id)
 

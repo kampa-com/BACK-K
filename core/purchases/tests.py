@@ -9,6 +9,7 @@ from rest_framework.test import APITestCase
 from accounts.models import User
 from companies.models import Company
 from counterparties.models import Supplier
+from finance.models import Cashbox, Payment
 from products.models import Product, ProductPackage
 from purchases.models import (
     Purchase,
@@ -58,6 +59,12 @@ class PurchaseInvoiceApiTests(APITestCase):
         )
         self.warehouse = Warehouse.objects.create(
             name='Main Warehouse',
+            company=self.company,
+            created_by=self.manager,
+        )
+        self.cashbox = Cashbox.objects.create(
+            name='Main Cashbox',
+            type='cash',
             company=self.company,
             created_by=self.manager,
         )
@@ -307,6 +314,43 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertEqual(stock.quantity, Decimal('7.00'))
         self.assertFalse(Purchase.objects.filter(pk=self.purchase.pk).exists())
 
+    def test_purchase_model_delete_rolls_back_received_stock_and_payments(self):
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        self.client.force_authenticate(self.warehouse_worker)
+        self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/receive/',
+            {'note': 'Accepted on warehouse'},
+            format='json'
+        )
+
+        payment = Payment.objects.create(
+            date=date(2026, 5, 14),
+            company=self.company,
+            cashbox=self.cashbox,
+            direction='out',
+            method='cash',
+            amount=Decimal('30.00'),
+            purchase=self.purchase,
+            created_by=self.manager,
+        )
+
+        self.purchase.refresh_from_db()
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        self.assertEqual(stock.quantity, Decimal('3.00'))
+        self.assertEqual(self.purchase.paid_amount, Decimal('30.00'))
+
+        self.purchase.delete()
+
+        self.cashbox.refresh_from_db()
+        stock.refresh_from_db()
+        self.supplier.refresh_from_db()
+        self.assertEqual(stock.quantity, Decimal('0.00'))
+        self.assertEqual(self.cashbox.balance, Decimal('0.00'))
+        self.assertEqual(self.supplier.balance, Decimal('0.00'))
+        self.assertFalse(Payment.objects.filter(id=payment.id).exists())
+        self.assertFalse(Purchase.objects.filter(pk=self.purchase.pk).exists())
+
     def test_final_purchase_status_cannot_be_changed_or_deleted(self):
         self.purchase.status = 'completed'
         self.purchase.save(update_fields=['status'])
@@ -543,6 +587,37 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.supplier.refresh_from_db()
         self.assertEqual(self.purchase.status, 'cancelled')
         self.assertEqual(self.supplier.balance, Decimal('0.00'))
+
+    def test_cancelling_purchase_removes_payments_and_resets_paid_amount(self):
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        payment = Payment.objects.create(
+            date=date(2026, 5, 14),
+            company=self.company,
+            cashbox=self.cashbox,
+            direction='out',
+            method='cash',
+            amount=Decimal('15.00'),
+            purchase=self.purchase,
+            created_by=self.manager,
+        )
+
+        self.purchase.refresh_from_db()
+        self.cashbox.refresh_from_db()
+        self.assertEqual(self.purchase.paid_amount, Decimal('15.00'))
+        self.assertEqual(self.cashbox.balance, Decimal('-15.00'))
+
+        response = self.client.post(f'/api/v1/purchases/{self.purchase.id}/cancel/')
+
+        self.assertEqual(response.status_code, 200)
+        self.purchase.refresh_from_db()
+        self.cashbox.refresh_from_db()
+        self.supplier.refresh_from_db()
+        self.assertEqual(self.purchase.status, 'cancelled')
+        self.assertEqual(self.purchase.paid_amount, Decimal('0.00'))
+        self.assertEqual(self.cashbox.balance, Decimal('0.00'))
+        self.assertEqual(self.supplier.balance, Decimal('0.00'))
+        self.assertFalse(Payment.objects.filter(id=payment.id).exists())
 
     def test_receive_rejects_quantity_above_purchase_item_quantity(self):
         self.purchase.status = 'confirmed'

@@ -217,8 +217,10 @@ class Sale(models.Model):
     def delete(self, *args, **kwargs):
         sale_id = self.id
         with transaction.atomic():
-            if self.is_stock_reserved:
-                self._release_reserved_stock()
+            if self.pk:
+                self.refresh_from_db()
+            if self.status != 'cancelled':
+                self.cancel(self.unloaded_by or self.created_by)
             super().delete(*args, **kwargs)
         from counterparties.models import DebtEntry
         DebtEntry.delete_for_source('sale', sale_id)

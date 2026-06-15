@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models.deletion import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
 from django.utils import timezone
@@ -390,8 +391,11 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         if purchase.status == 'received':
             return Response({'detail': 'Нельзя отменить уже принятую закупку'}, status=status.HTTP_400_BAD_REQUEST)
 
-        purchase.status = 'cancelled'
-        purchase.save(update_fields=['status'])
+        with transaction.atomic():
+            for payment in list(purchase.payments.all()):
+                payment.delete()
+            purchase.status = 'cancelled'
+            purchase.save(update_fields=['status', 'updated_at'])
 
         return Response({'detail': 'Закупка отменена', 'status': purchase.status})
 
