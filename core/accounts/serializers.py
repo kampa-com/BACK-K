@@ -1,3 +1,4 @@
+from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from djoser.serializers import UserCreateSerializer as BaseUserCreateSerializer
 from djoser.serializers import UserSerializer as BaseUserSerializer
@@ -83,4 +84,19 @@ class ChangePasswordSerializer(serializers.Serializer):
     def validate(self, data):
         if data['new_password'] != data['new_password_confirm']:
             raise serializers.ValidationError({"new_password_confirm": "Пароли не совпадают"})
+        if data['old_password'] == data['new_password']:
+            raise serializers.ValidationError({"new_password": "Новый пароль должен отличаться от текущего"})
+        validate_password(data['new_password'], user=self.context.get('user'))
+        return data
+
+
+class AdminSetPasswordSerializer(serializers.Serializer):
+    """Serializer for admin password reset"""
+    new_password = serializers.CharField(required=True)
+    new_password_confirm = serializers.CharField(required=True)
+
+    def validate(self, data):
+        if data['new_password'] != data['new_password_confirm']:
+            raise serializers.ValidationError({"new_password_confirm": "Пароли не совпадают"})
+        validate_password(data['new_password'], user=self.context.get('user'))
         return data

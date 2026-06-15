@@ -50,6 +50,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     last_name = models.CharField('Фамилия', max_length=150)
     phone = models.CharField('Телефон', max_length=20, blank=True)
     role = models.CharField('Роль', max_length=20, choices=ROLE_CHOICES, default='employee')
+    token_version = models.PositiveIntegerField('Версия токена', default=0)
 
     is_active = models.BooleanField('Активен', default=True)
     is_staff = models.BooleanField('Персонал', default=False)

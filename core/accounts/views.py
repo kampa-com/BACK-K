@@ -13,7 +13,8 @@ from .serializers import (
     UserAdminCreateSerializer,
     UserAdminUpdateSerializer,
     UserUpdateSerializer,
-    ChangePasswordSerializer
+    ChangePasswordSerializer,
+    AdminSetPasswordSerializer,
 )
 from .permissions import IsSuperAdmin, IsCompanyAdmin
 
@@ -93,7 +94,7 @@ class UserViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'])
     def change_password(self, request):
         """Change user password"""
-        serializer = ChangePasswordSerializer(data=request.data)
+        serializer = ChangePasswordSerializer(data=request.data, context={'user': request.user})
         if serializer.is_valid():
             user = request.user
 
@@ -106,12 +107,39 @@ class UserViewSet(viewsets.ModelViewSet):
 
             # Set new password
             user.set_password(serializer.validated_data['new_password'])
-            user.save()
+            user.token_version += 1
+            user.save(update_fields=['password', 'token_version'])
 
             # Update session to prevent logout
             update_session_auth_hash(request, user)
 
-            return Response({'detail': 'Пароль успешно изменен'})
+            return Response({
+                'detail': 'Пароль успешно изменен',
+                'reauth_required': True,
+            })
+
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=True, methods=['post'])
+    def set_password(self, request, pk=None):
+        """Allow admins to change another user's password without old password."""
+        role = getattr(request.user, 'role', None) if getattr(request.user, 'is_authenticated', False) else None
+        if role not in ['super_admin', 'company_admin']:
+            return Response(
+                {'detail': 'Только администратор может менять пароль другому пользователю.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        target_user = self.get_object()
+        serializer = AdminSetPasswordSerializer(data=request.data, context={'user': target_user})
+        if serializer.is_valid():
+            target_user.set_password(serializer.validated_data['new_password'])
+            target_user.token_version += 1
+            target_user.save(update_fields=['password', 'token_version'])
+            return Response({
+                'detail': 'Пароль пользователя успешно изменен',
+                'reauth_required': True,
+            })
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
