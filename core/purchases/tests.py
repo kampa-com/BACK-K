@@ -840,3 +840,17 @@ class PurchaseListSearchTests(APITestCase):
         rows = response.data['results'] if isinstance(response.data, dict) and 'results' in response.data else response.data
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['id'], self.purchase.id)
+
+    def test_purchases_list_supports_product_search(self):
+        response = self.client.get(
+            '/api/v1/purchases/',
+            {
+                'product_name': 'Purchase Search Product',
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.data['results'] if isinstance(response.data, dict) and 'results' in response.data else response.data
+        self.assertEqual(len(rows), 2)
+        returned_ids = {row['id'] for row in rows}
+        self.assertEqual(returned_ids, {self.purchase.id, Purchase.objects.get(number='P-SEARCH-002').id})

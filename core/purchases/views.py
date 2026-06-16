@@ -43,7 +43,9 @@ class PurchaseViewSet(viewsets.ModelViewSet):
     search_fields = [
         'number', 'supplier__name', 'supplier__phone', 'supplier__email',
         'assigned_driver__first_name', 'assigned_driver__last_name',
-        'created_by__first_name', 'created_by__last_name', 'note', 'warehouse_note',
+        'created_by__first_name', 'created_by__last_name',
+        'items__product__name', 'items__product__sku', 'items__product__barcode',
+        'note', 'warehouse_note',
     ]
     ordering_fields = ['date', 'created_at', 'total_amount']
     ordering = ['-date', '-created_at']
@@ -78,9 +80,15 @@ class PurchaseViewSet(viewsets.ModelViewSet):
                     'assigned_driver__email',
                     'assigned_driver__phone',
                 ],
+                'product_name': [
+                    'items__product__name',
+                    'items__product__sku',
+                    'items__product__barcode',
+                ],
             },
         )
-        return apply_date_range(queryset, request, 'date')
+        queryset = apply_date_range(queryset, request, 'date')
+        return queryset.distinct()
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
