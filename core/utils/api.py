@@ -29,6 +29,20 @@ def apply_search(queryset, request, fields):
     return queryset.filter(query)
 
 
+def apply_param_search(queryset, request, param_fields):
+    for param, fields in (param_fields or {}).items():
+        term = (request.query_params.get(param) or '').strip()
+        if not term:
+            continue
+
+        query = Q()
+        for field in fields:
+            query |= Q(**{f'{field}__icontains': term})
+        queryset = queryset.filter(query)
+
+    return queryset
+
+
 def apply_ordering(queryset, request, allowed_fields, default_ordering):
     ordering = (request.query_params.get('ordering') or '').strip()
     if not ordering:
@@ -48,9 +62,12 @@ def apply_ordering(queryset, request, allowed_fields, default_ordering):
 
 
 def apply_date_range(queryset, request, field_name='date'):
+    exact_date = request.query_params.get('date')
     date_from = request.query_params.get('date_from')
     date_to = request.query_params.get('date_to')
 
+    if exact_date:
+        queryset = queryset.filter(**{field_name: exact_date})
     if date_from:
         queryset = queryset.filter(**{f'{field_name}__gte': date_from})
     if date_to:

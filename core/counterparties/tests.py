@@ -161,6 +161,90 @@ class CounterpartyDebtHistoryTests(APITestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['note'], 'Manual opening balance')
 
+    def test_manager_can_settle_customer_debt_without_sale(self):
+        DebtEntry.objects.create(
+            date=date(2026, 5, 27),
+            company=self.company,
+            customer=self.customer,
+            source_type='manual',
+            direction='increase',
+            amount=Decimal('250.00'),
+            note='Opening balance',
+            created_by=self.manager,
+        )
+
+        response = self.client.post(
+            f'/api/v1/customers/{self.customer.id}/settle_manual_debt/',
+            {
+                'date': '2026-05-28',
+                'amount': '100.00',
+                'note': 'Manual write-off',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['source_type'], 'manual')
+        self.assertEqual(response.data['direction'], 'decrease')
+        self.assertEqual(response.data['amount'], '100.00')
+
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.balance, Decimal('150.00'))
+
+    def test_customer_manual_settlement_cannot_exceed_balance(self):
+        DebtEntry.objects.create(
+            date=date(2026, 5, 27),
+            company=self.company,
+            customer=self.customer,
+            source_type='manual',
+            direction='increase',
+            amount=Decimal('80.00'),
+            note='Opening balance',
+            created_by=self.manager,
+        )
+
+        response = self.client.post(
+            f'/api/v1/customers/{self.customer.id}/settle_manual_debt/',
+            {
+                'date': '2026-05-28',
+                'amount': '100.00',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('amount', response.data)
+
+    def test_manager_can_add_and_settle_supplier_debt_without_purchase(self):
+        add_response = self.client.post(
+            f'/api/v1/suppliers/{self.supplier.id}/add_manual_debt/',
+            {
+                'date': '2026-05-27',
+                'amount': '180.00',
+                'note': 'Supplier carryover',
+            },
+            format='json',
+        )
+
+        self.assertEqual(add_response.status_code, 201)
+        self.assertEqual(add_response.data['direction'], 'increase')
+
+        settle_response = self.client.post(
+            f'/api/v1/suppliers/{self.supplier.id}/settle_manual_debt/',
+            {
+                'date': '2026-05-28',
+                'amount': '50.00',
+                'note': 'Manual settlement',
+            },
+            format='json',
+        )
+
+        self.assertEqual(settle_response.status_code, 201)
+        self.assertEqual(settle_response.data['direction'], 'decrease')
+
+        self.supplier.refresh_from_db()
+        self.assertEqual(self.supplier.balance, Decimal('130.00'))
+
     def test_agent_can_view_all_company_customers(self):
         other_agent = User.objects.create_user(
             email='other-company-agent@example.com',

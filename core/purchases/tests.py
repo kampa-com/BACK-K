@@ -736,3 +736,107 @@ class PurchaseInvoiceApiTests(APITestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data['assigned_driver'], self.driver.id)
+
+
+class PurchaseListSearchTests(APITestCase):
+    def setUp(self):
+        self.manager = User.objects.create_user(
+            email='purchase-search-manager@example.com',
+            password='testpass123',
+            first_name='Search',
+            last_name='Manager',
+            role='manager',
+            phone='+996555101010',
+        )
+        self.driver = User.objects.create_user(
+            email='purchase-driver@example.com',
+            password='testpass123',
+            first_name='Azamat',
+            last_name='Driverov',
+            role='driver',
+            phone='+996555202020',
+        )
+        self.company = Company.objects.create(
+            name='Search Purchases Co',
+            legal_name='Search Purchases Co LLC',
+            inn='444222111',
+            address='Bishkek',
+            phone='+996555303030',
+            created_by=self.manager,
+        )
+        self.supplier = Supplier.objects.create(
+            name='Target Supplier',
+            company=self.company,
+            phone='+996700123123',
+            email='target-supplier@example.com',
+            created_by=self.manager,
+        )
+        other_supplier = Supplier.objects.create(
+            name='Other Supplier',
+            company=self.company,
+            phone='+996700456456',
+            email='other-supplier@example.com',
+            created_by=self.manager,
+        )
+        self.warehouse = Warehouse.objects.create(
+            name='Purchase Search Warehouse',
+            company=self.company,
+            created_by=self.manager,
+        )
+        self.product = Product.objects.create(
+            name='Purchase Search Product',
+            sku='PSEARCH-1',
+            unit='pcs',
+            company=self.company,
+            purchase_price=Decimal('20.00'),
+            created_by=self.manager,
+        )
+        self.purchase = Purchase.objects.create(
+            number='P-SEARCH-001',
+            date=date(2026, 6, 10),
+            company=self.company,
+            supplier=self.supplier,
+            warehouse=self.warehouse,
+            created_by=self.manager,
+            assigned_driver=self.driver,
+        )
+        PurchaseItem.objects.create(
+            purchase=self.purchase,
+            product=self.product,
+            quantity=Decimal('2.00'),
+            price=Decimal('20.00'),
+        )
+        self.purchase.calculate_total()
+
+        other_purchase = Purchase.objects.create(
+            number='P-SEARCH-002',
+            date=date(2026, 6, 11),
+            company=self.company,
+            supplier=other_supplier,
+            warehouse=self.warehouse,
+            created_by=self.manager,
+        )
+        PurchaseItem.objects.create(
+            purchase=other_purchase,
+            product=self.product,
+            quantity=Decimal('1.00'),
+            price=Decimal('20.00'),
+        )
+        other_purchase.calculate_total()
+        self.client.force_authenticate(self.manager)
+
+    def test_purchases_list_supports_number_supplier_agent_and_date_filters(self):
+        response = self.client.get(
+            '/api/v1/purchases/',
+            {
+                'number': 'SEARCH-001',
+                'supplier_name': 'Target Supplier',
+                'agent': 'Azamat',
+                'date': '2026-06-10',
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.data['results'] if isinstance(response.data, dict) and 'results' in response.data else response.data
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], self.purchase.id)

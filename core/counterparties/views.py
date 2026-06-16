@@ -13,6 +13,7 @@ from counterparties.serializers import (
     CustomerListSerializer,
     CustomerSelectSerializer,
     DebtEntrySerializer,
+    ManualDebtSettlementSerializer,
     SupplierSerializer,
     SupplierListSerializer,
     SupplierSelectSerializer,
@@ -128,6 +129,31 @@ class CustomerViewSet(viewsets.ModelViewSet):
         )
         return Response(DebtEntrySerializer(entry, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=['post'])
+    def settle_manual_debt(self, request, pk=None):
+        if request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Списывать долг вручную может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+
+        customer = self.get_object()
+        serializer = ManualDebtSettlementSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        amount = serializer.validated_data['amount']
+        if amount > customer.balance:
+            return Response({'amount': 'Сумма списания не может быть больше текущего долга.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        entry = DebtEntry.objects.create(
+            date=serializer.validated_data['date'],
+            company=customer.company,
+            customer=customer,
+            source_type='manual',
+            direction='decrease',
+            amount=amount,
+            note=serializer.validated_data.get('note', ''),
+            created_by=request.user,
+        )
+        return Response(DebtEntrySerializer(entry, context={'request': request}).data, status=status.HTTP_201_CREATED)
+
 
 class SupplierViewSet(viewsets.ModelViewSet):
     """ViewSet for supplier model."""
@@ -183,3 +209,43 @@ class SupplierViewSet(viewsets.ModelViewSet):
         entries = apply_search(entries, request, ['note'])
         entries = apply_ordering(entries, request, ['date', 'amount', 'created_at'], ['-date', '-created_at'])
         return paginate_response(request, entries, DebtEntrySerializer, context={'request': request})
+
+    @action(detail=True, methods=['post'])
+    def add_manual_debt(self, request, pk=None):
+        supplier = self.get_object()
+        serializer = CustomerManualDebtSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        entry = DebtEntry.objects.create(
+            date=serializer.validated_data['date'],
+            company=supplier.company,
+            supplier=supplier,
+            source_type='manual',
+            direction='increase',
+            amount=serializer.validated_data['amount'],
+            note=serializer.validated_data.get('note', ''),
+            created_by=request.user,
+        )
+        return Response(DebtEntrySerializer(entry, context={'request': request}).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def settle_manual_debt(self, request, pk=None):
+        supplier = self.get_object()
+        serializer = ManualDebtSettlementSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        amount = serializer.validated_data['amount']
+        if amount > supplier.balance:
+            return Response({'amount': 'Сумма списания не может быть больше текущего долга.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        entry = DebtEntry.objects.create(
+            date=serializer.validated_data['date'],
+            company=supplier.company,
+            supplier=supplier,
+            source_type='manual',
+            direction='decrease',
+            amount=amount,
+            note=serializer.validated_data.get('note', ''),
+            created_by=request.user,
+        )
+        return Response(DebtEntrySerializer(entry, context={'request': request}).data, status=status.HTTP_201_CREATED)

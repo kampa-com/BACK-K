@@ -7,7 +7,7 @@ from django.db import transaction
 from django.db.models.deletion import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
 from django.utils import timezone
-from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
+from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
 
 from accounts.models import User
 from accounts.permissions import IsLogisticsStaff
@@ -40,7 +40,11 @@ class PurchaseViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, IsLogisticsStaff]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['company', 'supplier', 'warehouse', 'assigned_driver', 'status', 'on_credit']
-    search_fields = ['number', 'supplier__name', 'note', 'warehouse_note']
+    search_fields = [
+        'number', 'supplier__name', 'supplier__phone', 'supplier__email',
+        'assigned_driver__first_name', 'assigned_driver__last_name',
+        'created_by__first_name', 'created_by__last_name', 'note', 'warehouse_note',
+    ]
     ordering_fields = ['date', 'created_at', 'total_amount']
     ordering = ['-date', '-created_at']
 
@@ -56,6 +60,37 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         if self.request.user.role == 'driver':
             return queryset.filter(assigned_driver=self.request.user)
         return queryset
+
+    def _apply_purchase_search_filters(self, queryset, request):
+        queryset = apply_param_search(
+            queryset,
+            request,
+            {
+                'number': ['number'],
+                'supplier_name': ['supplier__name', 'supplier__phone', 'supplier__email'],
+                'agent': [
+                    'created_by__first_name',
+                    'created_by__last_name',
+                    'created_by__email',
+                    'created_by__phone',
+                    'assigned_driver__first_name',
+                    'assigned_driver__last_name',
+                    'assigned_driver__email',
+                    'assigned_driver__phone',
+                ],
+            },
+        )
+        return apply_date_range(queryset, request, 'date')
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        queryset = self._apply_purchase_search_filters(queryset, request)
+        return paginate_response(
+            request,
+            queryset,
+            PurchaseListSerializer,
+            context={'request': request},
+        )
 
     @action(detail=True, methods=['get'])
     def invoice(self, request, pk=None):
@@ -147,7 +182,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Список приемки доступен только складу'}, status=status.HTTP_403_FORBIDDEN)
 
         purchases = self.get_queryset().filter(status__in=Purchase.READY_FOR_RECEIVING_STATUSES)
-        purchases = apply_date_range(purchases, request, 'date')
+        purchases = self._apply_purchase_search_filters(purchases, request)
         supplier_id = request.query_params.get('supplier')
         if supplier_id:
             purchases = purchases.filter(supplier_id=supplier_id)
@@ -192,7 +227,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Список доставок доступен только водителю'}, status=status.HTTP_403_FORBIDDEN)
 
         purchases = self.get_queryset().filter(status__in=['assigned', 'in_transit'])
-        purchases = apply_date_range(purchases, request, 'date')
+        purchases = self._apply_purchase_search_filters(purchases, request)
         status_value = request.query_params.get('status')
         if status_value:
             purchases = purchases.filter(status=status_value)

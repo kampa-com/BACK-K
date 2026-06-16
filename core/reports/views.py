@@ -19,6 +19,7 @@ from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
 from utils.api import StandardResultsSetPagination, apply_search
 from utils.helpers import get_date_range
 from warehouses.models import Stock, Warehouse
+from warehouses.history import apply_stock_snapshot
 
 
 MONEY_FIELD = DecimalField(max_digits=14, decimal_places=2)
@@ -258,18 +259,12 @@ def filter_purchases_queryset(request, queryset):
 def filter_stocks_queryset(request, queryset):
     warehouse_id = request.query_params.get('warehouse')
     product_id = request.query_params.get('product')
-    low_stock_only = (request.query_params.get('low_stock_only') or '').strip().lower() in {'1', 'true', 'yes'}
 
     if warehouse_id:
         queryset = queryset.filter(warehouse_id=warehouse_id)
     if product_id:
         queryset = queryset.filter(product_id=product_id)
     queryset = apply_search(queryset, request, ['product__name', 'product__sku', 'warehouse__name'])
-    if low_stock_only:
-        queryset = [
-            stock for stock in queryset
-            if stock.quantity < stock.product.min_stock
-        ]
     return queryset
 
 
@@ -788,19 +783,33 @@ class StockReportView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        as_of_date = request.query_params.get('date')
+        low_stock_only = (request.query_params.get('low_stock_only') or '').strip().lower() in {'1', 'true', 'yes'}
         stocks = Stock.objects.select_related('product', 'warehouse').order_by('product__name', 'warehouse__name')
         stocks = filter_stocks_queryset(request, stocks)
+        stocks = apply_stock_snapshot(stocks, as_of_date)
 
         items = []
         total_quantity = Decimal('0.00')
         total_value = Decimal('0.00')
         low_stock = []
+        totals_by_product = {}
 
         for stock in stocks:
             available = stock.available
             value_cost = stock.quantity * stock.product.purchase_price
             total_quantity += stock.quantity
             total_value += value_cost
+            totals_by_product.setdefault(
+                stock.product_id,
+                {
+                    'product_name': stock.product.name,
+                    'sku': stock.product.sku,
+                    'quantity': Decimal('0.00'),
+                    'min_stock': stock.product.min_stock,
+                },
+            )
+            totals_by_product[stock.product_id]['quantity'] += stock.quantity
 
             item = {
                 'id': stock.id,
@@ -812,20 +821,26 @@ class StockReportView(APIView):
                 'quantity': serialize_decimal(stock.quantity),
                 'reserved': serialize_decimal(stock.reserved),
                 'available': serialize_decimal(available),
+                'as_of_date': str(as_of_date) if as_of_date else None,
                 'min_stock': serialize_decimal(stock.product.min_stock),
                 'value_cost': serialize_decimal(value_cost),
             }
             items.append(item)
 
-        for product in Product.objects.filter(is_active=True):
-            total_stock = product.stocks.aggregate(total=Sum('quantity'))['total'] or Decimal('0.00')
-            if total_stock < product.min_stock:
+        if low_stock_only:
+            items = [
+                item for item in items
+                if Decimal(item['quantity']) < Decimal(item['min_stock'])
+            ]
+
+        for product_id, total in totals_by_product.items():
+            if total['quantity'] < total['min_stock']:
                 low_stock.append({
-                    'product_id': product.id,
-                    'product_name': product.name,
-                    'sku': product.sku,
-                    'quantity': serialize_decimal(total_stock),
-                    'min_stock': serialize_decimal(product.min_stock),
+                    'product_id': product_id,
+                    'product_name': total['product_name'],
+                    'sku': total['sku'],
+                    'quantity': serialize_decimal(total['quantity']),
+                    'min_stock': serialize_decimal(total['min_stock']),
                 })
 
         if is_excel_export(request):

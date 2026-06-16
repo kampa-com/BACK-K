@@ -1,10 +1,12 @@
 from rest_framework import serializers
+
 from companies.utils import get_default_company
 from counterparties.models import Customer, DebtEntry, Supplier
 
 
 class CustomerSerializer(serializers.ModelSerializer):
     """Serializer for customer model."""
+
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
     agent_name = serializers.CharField(source='agent.get_full_name', read_only=True)
 
@@ -31,6 +33,7 @@ class CustomerSerializer(serializers.ModelSerializer):
 
 class CustomerListSerializer(serializers.ModelSerializer):
     """Simplified serializer for customer list."""
+
     agent_name = serializers.CharField(source='agent.get_full_name', read_only=True)
 
     class Meta:
@@ -49,6 +52,7 @@ class CustomerSelectSerializer(serializers.ModelSerializer):
 
 class SupplierSerializer(serializers.ModelSerializer):
     """Serializer for supplier model."""
+
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
 
     class Meta:
@@ -110,4 +114,15 @@ class CustomerManualDebtSerializer(serializers.Serializer):
     def validate_amount(self, value):
         if value <= 0:
             raise serializers.ValidationError('Сумма долга должна быть больше нуля.')
+        return value
+
+
+class ManualDebtSettlementSerializer(serializers.Serializer):
+    date = serializers.DateField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    note = serializers.CharField(required=False, allow_blank=True)
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Сумма списания должна быть больше нуля.')
         return value

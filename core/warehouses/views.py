@@ -9,11 +9,12 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
-from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
+from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
 
 from purchases.models import Purchase
 from sales.models import Sale
 from .models import Warehouse, Stock, StockMovement
+from .history import apply_stock_movement_balances, apply_stock_snapshot
 from .serializers import (
     WarehouseSerializer,
     StockSerializer,
@@ -51,6 +52,61 @@ def current_month_range():
     return today.replace(day=1), today
 
 
+def apply_stock_movement_filters(queryset, request):
+    product_id = request.query_params.get('product')
+    if product_id:
+        queryset = queryset.filter(product_id=product_id)
+
+    warehouse_id = request.query_params.get('warehouse')
+    if warehouse_id:
+        queryset = queryset.filter(warehouse_id=warehouse_id)
+
+    movement_type = request.query_params.get('movement_type')
+    if movement_type:
+        queryset = queryset.filter(movement_type=movement_type)
+
+    reference_type = request.query_params.get('reference_type')
+    if reference_type:
+        queryset = queryset.filter(reference_type=reference_type)
+
+    created_by = request.query_params.get('created_by')
+    if created_by:
+        queryset = queryset.filter(created_by_id=created_by)
+
+    queryset = apply_param_search(
+        queryset,
+        request,
+        {
+            'product_name': ['product__name', 'product__sku'],
+            'warehouse_name': ['warehouse__name'],
+            'user': ['created_by__first_name', 'created_by__last_name', 'created_by__email'],
+            'reference': ['reference_type', 'note'],
+            'note': ['note'],
+        },
+    )
+    queryset = apply_date_range(queryset, request, 'created_at__date')
+    queryset = apply_search(
+        queryset,
+        request,
+        [
+            'product__name',
+            'product__sku',
+            'warehouse__name',
+            'reference_type',
+            'note',
+            'created_by__first_name',
+            'created_by__last_name',
+            'created_by__email',
+        ],
+    )
+    return apply_ordering(
+        queryset,
+        request,
+        ['created_at', 'quantity', 'product__name', 'warehouse__name'],
+        ['-created_at'],
+    )
+
+
 class WarehouseViewSet(viewsets.ModelViewSet):
     """
     ViewSet for Warehouse model
@@ -80,11 +136,13 @@ class WarehouseViewSet(viewsets.ModelViewSet):
         """Get stocks in this warehouse"""
         warehouse = self.get_object()
         stocks = warehouse.stocks.select_related('product')
+        as_of_date = request.query_params.get('date')
         product_id = request.query_params.get('product')
         if product_id:
             stocks = stocks.filter(product_id=product_id)
         stocks = apply_search(stocks, request, ['product__name', 'product__sku'])
         stocks = apply_ordering(stocks, request, ['quantity', 'updated_at', 'product__name'], ['-updated_at'])
+        stocks = apply_stock_snapshot(stocks, as_of_date)
         return paginate_response(request, stocks, StockListSerializer)
 
     @action(detail=True, methods=['get'])
@@ -92,19 +150,15 @@ class WarehouseViewSet(viewsets.ModelViewSet):
         """Get stock movements for this warehouse"""
         warehouse = self.get_object()
         movements = warehouse.movements.select_related('product', 'created_by')
-        product_id = request.query_params.get('product')
-        if product_id:
-            movements = movements.filter(product_id=product_id)
-        movement_type = request.query_params.get('movement_type')
-        if movement_type:
-            movements = movements.filter(movement_type=movement_type)
-        reference_type = request.query_params.get('reference_type')
-        if reference_type:
-            movements = movements.filter(reference_type=reference_type)
-        movements = apply_date_range(movements, request, 'created_at__date')
-        movements = apply_search(movements, request, ['product__name', 'note'])
-        movements = apply_ordering(movements, request, ['created_at', 'quantity'], ['-created_at'])
-        return paginate_response(request, movements, StockMovementSerializer)
+        movements = apply_stock_movement_filters(movements, request)
+        page = self.paginator.paginate_queryset(movements, request, view=self)
+        if page is not None:
+            apply_stock_movement_balances(page)
+            serializer = StockMovementSerializer(page, many=True)
+            return self.paginator.get_paginated_response(serializer.data)
+        apply_stock_movement_balances(movements)
+        serializer = StockMovementSerializer(movements, many=True)
+        return Response(serializer.data)
 
 
 class StockViewSet(viewsets.ModelViewSet):
@@ -135,6 +189,17 @@ class StockViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         return Stock.objects.select_related('product', 'warehouse')
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        queryset = apply_stock_snapshot(queryset, request.query_params.get('date'))
+        return paginate_response(request, queryset, StockListSerializer)
+
+    def retrieve(self, request, *args, **kwargs):
+        stock = self.get_object()
+        apply_stock_snapshot([stock], request.query_params.get('date'))
+        serializer = self.get_serializer(stock)
+        return Response(serializer.data)
 
     def _apply_stock_adjustment(self, stock, validated_data, user):
         old_quantity = stock.quantity
@@ -261,13 +326,35 @@ class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = StockMovementSerializer
     permission_classes = [IsAuthenticated, IsManager]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['warehouse', 'product', 'movement_type', 'reference_type']
-    search_fields = ['product__name', 'note']
-    ordering_fields = ['created_at']
+    filterset_fields = ['warehouse', 'product', 'movement_type', 'reference_type', 'created_by']
+    search_fields = [
+        'product__name', 'product__sku', 'warehouse__name',
+        'reference_type', 'note',
+        'created_by__first_name', 'created_by__last_name', 'created_by__email',
+    ]
+    ordering_fields = ['created_at', 'quantity', 'product__name', 'warehouse__name']
     ordering = ['-created_at']
 
     def get_queryset(self):
         return StockMovement.objects.select_related('product', 'warehouse', 'created_by')
+
+    def list(self, request, *args, **kwargs):
+        queryset = apply_stock_movement_filters(self.get_queryset(), request)
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            apply_stock_movement_balances(page)
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+
+        apply_stock_movement_balances(queryset)
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(serializer.data)
+
+    def retrieve(self, request, *args, **kwargs):
+        movement = self.get_object()
+        apply_stock_movement_balances([movement])
+        serializer = self.get_serializer(movement)
+        return Response(serializer.data)
 
 
 class WarehouseWorkerDashboardView(APIView):

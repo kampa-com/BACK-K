@@ -7,7 +7,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from django.core.exceptions import ValidationError
 from django.db.models.deletion import ProtectedError
 from django.db.models import Q
-from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
+from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
 
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
 from sales.stock import InsufficientStockError
@@ -54,7 +54,11 @@ class SaleViewSet(viewsets.ModelViewSet):
         'company', 'customer', 'warehouse', 'sale_type', 'delivery_responsible_type',
         'assigned_agent', 'status', 'delivery_status', 'on_credit'
     ]
-    search_fields = ['number', 'customer__name', 'note']
+    search_fields = [
+        'number', 'customer__name', 'customer__phone', 'retail_customer_name',
+        'retail_customer_phone', 'assigned_agent__first_name',
+        'assigned_agent__last_name', 'assigned_agent__email', 'note',
+    ]
     ordering_fields = ['date', 'created_at', 'total_amount']
     ordering = ['-date', '-created_at']
 
@@ -76,6 +80,38 @@ class SaleViewSet(viewsets.ModelViewSet):
         if self.request.user.role == 'warehouse_worker':
             return queryset.filter(status='confirmed')
         return queryset
+
+    def _apply_sale_search_filters(self, queryset, request):
+        queryset = apply_param_search(
+            queryset,
+            request,
+            {
+                'number': ['number'],
+                'customer_name': [
+                    'customer__name',
+                    'customer__phone',
+                    'retail_customer_name',
+                    'retail_customer_phone',
+                ],
+                'agent': [
+                    'assigned_agent__first_name',
+                    'assigned_agent__last_name',
+                    'assigned_agent__email',
+                    'assigned_agent__phone',
+                ],
+            },
+        )
+        return apply_date_range(queryset, request, 'date')
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        queryset = self._apply_sale_search_filters(queryset, request)
+        return paginate_response(
+            request,
+            queryset,
+            SaleListSerializer,
+            context={'request': request},
+        )
 
     def _extract_first_error_message(self, detail):
         if isinstance(detail, list):
@@ -220,7 +256,7 @@ class SaleViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(status__in=['shipped', 'delivered', 'payment_pending', 'payment_rejected'])
         else:
             queryset = queryset.filter(status__in=['shipped', 'delivered', 'payment_pending'])
-        queryset = apply_date_range(queryset, request, 'date')
+        queryset = self._apply_sale_search_filters(queryset, request)
         delivery_status = request.query_params.get('delivery_status')
         if delivery_status:
             queryset = queryset.filter(delivery_status=delivery_status)
@@ -234,7 +270,7 @@ class SaleViewSet(viewsets.ModelViewSet):
         if request.user.role not in WAREHOUSE_ROLES:
             return Response({'detail': 'Очередь выгрузки доступна только складу или менеджеру.'}, status=status.HTTP_403_FORBIDDEN)
         sales = self.get_queryset().filter(status='confirmed')
-        sales = apply_date_range(sales, request, 'date')
+        sales = self._apply_sale_search_filters(sales, request)
         delivery_type = request.query_params.get('delivery_responsible_type')
         if delivery_type:
             sales = sales.filter(delivery_responsible_type=delivery_type)
@@ -248,7 +284,7 @@ class SaleViewSet(viewsets.ModelViewSet):
         if request.user.role not in MANAGER_ROLES:
             return Response({'detail': 'Очередь подтверждения оплаты доступна только администратору.'}, status=status.HTTP_403_FORBIDDEN)
         sales = self.get_queryset().filter(status='payment_pending')
-        sales = apply_date_range(sales, request, 'date')
+        sales = self._apply_sale_search_filters(sales, request)
         sales = apply_search(sales, request, ['number', 'customer__name', 'note'])
         sales = apply_ordering(sales, request, ['date', 'created_at', 'total_amount'], ['-date', '-created_at'])
         return paginate_response(request, sales, SaleListSerializer, context={'request': request})

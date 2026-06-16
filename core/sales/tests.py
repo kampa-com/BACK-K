@@ -1230,3 +1230,113 @@ class SaleCancellationApiTests(APITestCase):
         self.assertFalse(Payment.objects.filter(id=payment.id).exists())
         self.assertFalse(Sale.objects.filter(pk=sale.pk).exists())
 
+
+class SaleListSearchTests(APITestCase):
+    def setUp(self):
+        self.manager = User.objects.create_user(
+            email='sales-search-manager@example.com',
+            password='testpass123',
+            first_name='Search',
+            last_name='Manager',
+            role='manager',
+        )
+        self.agent = User.objects.create_user(
+            email='sales-agent@example.com',
+            password='testpass123',
+            first_name='Aibek',
+            last_name='Agentov',
+            role='agent',
+            phone='+996555123456',
+        )
+        self.company = Company.objects.create(
+            name='Search Sales Co',
+            legal_name='Search Sales Co LLC',
+            inn='555111333',
+            address='Bishkek',
+            phone='+996555100100',
+            created_by=self.manager,
+        )
+        self.customer = Customer.objects.create(
+            name='Target Customer',
+            company=self.company,
+            phone='+996700000111',
+            created_by=self.manager,
+        )
+        other_customer = Customer.objects.create(
+            name='Other Customer',
+            company=self.company,
+            phone='+996700000222',
+            created_by=self.manager,
+        )
+        self.warehouse = Warehouse.objects.create(
+            name='Search Warehouse',
+            company=self.company,
+            created_by=self.manager,
+        )
+        product = Product.objects.create(
+            name='Search Product',
+            sku='SEARCH-1',
+            unit='pcs',
+            company=self.company,
+            warehouse=self.warehouse,
+            selling_price=Decimal('50.00'),
+            created_by=self.manager,
+        )
+        Stock.objects.create(
+            product=product,
+            warehouse=self.warehouse,
+            quantity=Decimal('20.00'),
+        )
+
+        self.sale = Sale.objects.create(
+            number='S-SEARCH-001',
+            date=date(2026, 6, 10),
+            company=self.company,
+            customer=self.customer,
+            warehouse=self.warehouse,
+            assigned_agent=self.agent,
+            created_by=self.manager,
+            delivery_responsible_type='agent',
+        )
+        SaleItem.objects.create(
+            sale=self.sale,
+            product=product,
+            quantity=Decimal('1.00'),
+            price=Decimal('50.00'),
+        )
+        self.sale.calculate_total()
+
+        other_sale = Sale.objects.create(
+            number='S-SEARCH-002',
+            date=date(2026, 6, 11),
+            company=self.company,
+            customer=other_customer,
+            warehouse=self.warehouse,
+            created_by=self.manager,
+            delivery_responsible_type='pickup',
+        )
+        SaleItem.objects.create(
+            sale=other_sale,
+            product=product,
+            quantity=Decimal('1.00'),
+            price=Decimal('50.00'),
+        )
+        other_sale.calculate_total()
+        self.client.force_authenticate(self.manager)
+
+    def test_sales_list_supports_number_customer_agent_and_date_filters(self):
+        response = self.client.get(
+            '/api/v1/sales/',
+            {
+                'number': 'SEARCH-001',
+                'customer_name': 'Target Customer',
+                'agent': 'Aibek',
+                'date': '2026-06-10',
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.data['results'] if isinstance(response.data, dict) and 'results' in response.data else response.data
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], self.sale.id)
+

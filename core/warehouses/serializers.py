@@ -32,13 +32,14 @@ class StockSerializer(serializers.ModelSerializer):
     product_id = serializers.IntegerField(source='product.id', write_only=True)
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     available = serializers.ReadOnlyField()
+    as_of_date = serializers.DateField(read_only=True)
     note = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
     class Meta:
         model = Stock
         fields = (
             'id', 'product', 'product_id', 'warehouse', 'warehouse_name',
-            'quantity', 'reserved', 'available', 'updated_at', 'note'
+            'quantity', 'reserved', 'available', 'updated_at', 'as_of_date', 'note'
         )
         read_only_fields = ('id', 'updated_at')
 
@@ -77,12 +78,13 @@ class StockListSerializer(serializers.ModelSerializer):
     product_sku = serializers.CharField(source='product.sku', read_only=True)
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     available = serializers.ReadOnlyField()
+    as_of_date = serializers.DateField(read_only=True)
 
     class Meta:
         model = Stock
         fields = (
             'id', 'product_name', 'product_sku', 'warehouse_name',
-            'quantity', 'reserved', 'available'
+            'quantity', 'reserved', 'available', 'as_of_date'
         )
 
 
@@ -92,12 +94,15 @@ class StockMovementSerializer(serializers.ModelSerializer):
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
     movement_type_display = serializers.CharField(source='get_movement_type_display', read_only=True)
+    quantity_before = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    quantity_after = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
 
     class Meta:
         model = StockMovement
         fields = (
             'id', 'product', 'product_name', 'warehouse', 'warehouse_name',
             'movement_type', 'movement_type_display', 'quantity',
+            'quantity_before', 'quantity_after',
             'reference_type', 'reference_id', 'note', 'created_at',
             'created_by', 'created_by_name'
         )
