@@ -61,7 +61,7 @@ def get_stock_snapshot(stock, as_of_date):
     return {
         'quantity': quantity,
         'reserved': reserved,
-        'available': quantity - reserved,
+        'available': quantity,
     }
 
 

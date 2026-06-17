@@ -319,15 +319,6 @@ class SaleSerializer(serializers.ModelSerializer):
                         package_quantity=package_quantity,
                     )
 
-            if sale.is_stock_reserved:
-                self._sync_reserved_stock(
-                    instance=sale,
-                    previous_warehouse=None,
-                    previous_warehouse_id=None,
-                    previous_quantities={},
-                    new_quantities=sale.item_quantities_by_product(),
-                )
-
             sale.calculate_total()
         return sale
 
@@ -337,11 +328,10 @@ class SaleSerializer(serializers.ModelSerializer):
 
         previous_warehouse = instance.warehouse
         previous_warehouse_id = instance.warehouse_id
-        stock_was_reserved = instance.is_stock_reserved
         stock_was_written_off = instance.is_stock_written_off
         previous_quantities = {}
         warehouse_is_changing = 'warehouse' in validated_data
-        if (items_data is not None or warehouse_is_changing) and (stock_was_reserved or stock_was_written_off):
+        if (items_data is not None or warehouse_is_changing) and stock_was_written_off:
             previous_quantities = instance.item_quantities_by_product()
 
         with transaction.atomic():
@@ -386,54 +376,10 @@ class SaleSerializer(serializers.ModelSerializer):
                         previous_quantities=previous_quantities,
                         new_quantities=new_quantities,
                     )
-                elif stock_was_reserved:
-                    self._sync_reserved_stock(
-                        instance=instance,
-                        previous_warehouse=previous_warehouse,
-                        previous_warehouse_id=previous_warehouse_id,
-                        previous_quantities=previous_quantities,
-                        new_quantities=new_quantities,
-                    )
-
-            elif warehouse_is_changing and stock_was_reserved:
-                self._sync_reserved_stock(
-                    instance=instance,
-                    previous_warehouse=previous_warehouse,
-                    previous_warehouse_id=previous_warehouse_id,
-                    previous_quantities=previous_quantities,
-                    new_quantities=new_quantities,
-                )
-
             if items_data is not None:
                 instance.calculate_total()
 
         return instance
-
-    def _sync_reserved_stock(
-        self,
-        *,
-        instance,
-        previous_warehouse,
-        previous_warehouse_id,
-        previous_quantities,
-        new_quantities,
-    ):
-        if previous_warehouse is not None:
-            for product_id, quantity in previous_quantities.items():
-                stock, _ = Stock.objects.select_for_update().get_or_create(
-                    product_id=product_id,
-                    warehouse=previous_warehouse,
-                )
-                stock.reserved = max(0, stock.reserved - quantity)
-                stock.save(update_fields=['reserved', 'updated_at'])
-
-        for product_id, quantity in new_quantities.items():
-            stock, _ = Stock.objects.select_for_update().get_or_create(
-                product_id=product_id,
-                warehouse=instance.warehouse,
-            )
-            stock.reserved += quantity
-            stock.save(update_fields=['reserved', 'updated_at'])
 
     def _sync_written_off_stock(
         self,

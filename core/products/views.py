@@ -161,9 +161,6 @@ class ProductViewSet(viewsets.ModelViewSet):
             available_stock=Coalesce(
                 Sum('stocks__quantity', filter=stock_filter),
                 zero,
-            ) - Coalesce(
-                Sum('stocks__reserved', filter=stock_filter),
-                zero,
             ),
         )
         if is_active is None:

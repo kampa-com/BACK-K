@@ -60,8 +60,8 @@ class Stock(models.Model):
 
     @property
     def available(self):
-        """Available quantity (total - reserved)"""
-        return self.quantity - self.reserved
+        """Available quantity."""
+        return self.quantity
 
 
 class StockMovement(models.Model):

@@ -252,7 +252,7 @@ class ProductListSerializer(serializers.ModelSerializer):
             )
             total_stock = totals['total_stock'] or 0
             reserved_stock = totals['reserved_stock'] or 0
-            available_stock = total_stock - reserved_stock
+            available_stock = total_stock
 
         return total_stock, reserved_stock, available_stock
 

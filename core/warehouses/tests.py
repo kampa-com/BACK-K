@@ -353,7 +353,7 @@ class HistoricalStockApiTests(APITestCase):
         self.assertEqual(rows[0]['id'], self.stock.id)
         self.assertEqual(rows[0]['quantity'], '10.00')
         self.assertEqual(rows[0]['reserved'], '1.00')
-        self.assertEqual(rows[0]['available'], Decimal('9.00'))
+        self.assertEqual(rows[0]['available'], Decimal('10.00'))
         self.assertEqual(rows[0]['as_of_date'], '2026-06-15')
 
     def test_stocks_retrieve_returns_snapshot_before_manual_adjustment(self):
@@ -377,7 +377,7 @@ class HistoricalStockApiTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['quantity'], '8.00')
         self.assertEqual(response.data['reserved'], '1.00')
-        self.assertEqual(response.data['available'], Decimal('7.00'))
+        self.assertEqual(response.data['available'], Decimal('8.00'))
         self.assertEqual(response.data['as_of_date'], '2026-06-15')
 
 

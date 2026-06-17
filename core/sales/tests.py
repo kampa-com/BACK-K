@@ -666,7 +666,7 @@ class RetailBarcodeSaleApiTests(APITestCase):
         self.assertEqual(updated_existing_item['price'], '123.00')
         self.assertEqual(new_item['price'], '70.00')
 
-    def test_draft_sale_reserves_stock_and_releases_it_when_item_removed(self):
+    def test_draft_sale_does_not_reserve_stock(self):
         response = self.client.post(
             '/api/v1/sales/',
             {
@@ -688,7 +688,7 @@ class RetailBarcodeSaleApiTests(APITestCase):
         self.assertEqual(response.status_code, 201)
         stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
         self.assertEqual(stock.quantity, Decimal('12.50'))
-        self.assertEqual(stock.reserved, Decimal('2.00'))
+        self.assertEqual(stock.reserved, Decimal('0.00'))
 
         sale_id = response.data['id']
         patch_response = self.client.patch(

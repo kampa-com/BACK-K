@@ -405,8 +405,7 @@ class SaleViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST
                 )
             stock.quantity -= required_quantity
-            stock.reserved = max(0, stock.reserved - required_quantity)
-            stock.save(update_fields=['quantity', 'reserved', 'updated_at'])
+            stock.save(update_fields=['quantity', 'updated_at'])
 
             StockMovement.objects.create(
                 product=item.product,
@@ -523,7 +522,10 @@ class SaleViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        return Response({'detail': 'Продажа отменена', 'status': sale.status})
+        sale.refresh_from_db()
+        data = SaleSerializer(sale, context={'request': request}).data
+        data['detail'] = 'Продажа отменена.'
+        return Response(data)
 
     @action(detail=True, methods=['get'])
     def payments(self, request, pk=None):

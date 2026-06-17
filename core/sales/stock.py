@@ -42,7 +42,7 @@ def validate_stock_availability(warehouse, items):
     errors = []
     for product_id, required in requested_by_product.items():
         stock = stock_by_product.get(product_id)
-        available = stock.available if stock else Decimal('0.00')
+        available = stock.quantity if stock else Decimal('0.00')
         if required <= available:
             continue
 
