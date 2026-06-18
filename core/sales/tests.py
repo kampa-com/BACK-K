@@ -12,7 +12,7 @@ from finance.models import Cashbox, Payment
 from products.models import ProductPackage
 from products.models import Product
 from sales.models import Sale, SaleItem
-from warehouses.models import Warehouse, Stock
+from warehouses.models import Warehouse, Stock, StockMovement
 
 
 class SaleInvoiceApiTests(APITestCase):
@@ -193,6 +193,67 @@ class SaleInvoiceApiTests(APITestCase):
         self.assertEqual(rows[0]['warehouse_name'], self.warehouse.name)
         self.assertEqual(rows[0]['items'][0]['product_name'], self.product.name)
         self.assertEqual(rows[0]['items'][0]['quantity'], '2.00')
+
+    def test_unload_does_not_partially_write_off_stock_when_any_item_is_short(self):
+        second_product = Product.objects.create(
+            name='Second Product',
+            sku='SKU-2',
+            unit='pcs',
+            company=self.company,
+            selling_price=Decimal('30.00'),
+            created_by=self.user,
+        )
+        Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('8.00'),
+        )
+        Stock.objects.create(
+            product=second_product,
+            warehouse=self.warehouse,
+            quantity=Decimal('1.00'),
+        )
+        sale = Sale.objects.create(
+            number='S-INV-003',
+            date=date(2026, 5, 16),
+            company=self.company,
+            customer=self.customer,
+            warehouse=self.warehouse,
+            status='confirmed',
+            delivery_responsible_type='pickup',
+            created_by=self.user,
+        )
+        SaleItem.objects.create(
+            sale=sale,
+            product=self.product,
+            quantity=Decimal('2.00'),
+            price=Decimal('25.00'),
+        )
+        SaleItem.objects.create(
+            sale=sale,
+            product=second_product,
+            quantity=Decimal('2.00'),
+            price=Decimal('30.00'),
+        )
+
+        response = self.client.post(f'/api/v1/sales/{sale.id}/unload/', format='json')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Недостаточно остатка', response.data['detail'])
+        self.assertEqual(
+            Stock.objects.get(product=self.product, warehouse=self.warehouse).quantity,
+            Decimal('8.00'),
+        )
+        self.assertEqual(
+            Stock.objects.get(product=second_product, warehouse=self.warehouse).quantity,
+            Decimal('1.00'),
+        )
+        sale.refresh_from_db()
+        self.assertEqual(sale.status, 'confirmed')
+        self.assertEqual(
+            StockMovement.objects.filter(reference_type='sale', reference_id=sale.id).count(),
+            0,
+        )
 
 
 class RetailBarcodeSaleApiTests(APITestCase):

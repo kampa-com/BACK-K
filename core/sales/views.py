@@ -5,6 +5,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models.deletion import ProtectedError
 from django.db.models import Q
 from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
@@ -373,6 +374,7 @@ class SaleViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def unload(self, request, pk=None):
         """Warehouse unloads goods and writes them off stock."""
+        return self._safe_unload_sale(request, pk)
         if request.user.role not in WAREHOUSE_ROLES:
             return Response({'detail': 'Выгрузить товар может только склад или менеджер.'}, status=status.HTTP_403_FORBIDDEN)
 
@@ -438,6 +440,88 @@ class SaleViewSet(viewsets.ModelViewSet):
             'delivery_confirmed_by',
             'updated_at',
         ])
+
+        return Response(SaleSerializer(sale, context={'request': request}).data)
+
+    def _safe_unload_sale(self, request, pk):
+        if request.user.role not in WAREHOUSE_ROLES:
+            return Response({'detail': 'Выгрузить товар может только склад или менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+
+        from django.utils import timezone
+        from warehouses.models import Stock, StockMovement
+
+        with transaction.atomic():
+            sale = Sale.objects.select_for_update().get(pk=pk)
+            if sale.status != 'confirmed':
+                return Response({'detail': 'Выгрузить можно только подтвержденную продажу.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            required_by_product = {}
+            items_by_product = {}
+            for item in sale.items.select_related('product'):
+                required_by_product[item.product_id] = required_by_product.get(item.product_id, 0) + item.quantity
+                items_by_product[item.product_id] = item
+
+            stocks_by_product = {}
+            insufficient_item = None
+            for product_id, required_quantity in required_by_product.items():
+                item = items_by_product[product_id]
+                stock, _ = Stock.objects.select_for_update().get_or_create(
+                    product=item.product,
+                    warehouse=sale.warehouse,
+                )
+                stocks_by_product[product_id] = stock
+                if stock.quantity < required_quantity and insufficient_item is None:
+                    insufficient_item = (item, stock.quantity, required_quantity)
+
+            if insufficient_item is not None:
+                item, available_quantity, required_quantity = insufficient_item
+                return Response(
+                    {
+                        'detail': (
+                            f'Недостаточно остатка для товара "{item.product.name}". '
+                            f'Доступно: {available_quantity}, требуется: {required_quantity}.'
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            for product_id, required_quantity in required_by_product.items():
+                item = items_by_product[product_id]
+                stock = stocks_by_product[product_id]
+                stock.quantity -= required_quantity
+                stock.save(update_fields=['quantity', 'updated_at'])
+
+                StockMovement.objects.create(
+                    product=item.product,
+                    warehouse=sale.warehouse,
+                    movement_type='out',
+                    quantity=required_quantity,
+                    reference_type='sale',
+                    reference_id=sale.id,
+                    note=f'Продажа {sale.number}',
+                    created_by=request.user,
+                )
+
+            sale.unloaded_at = timezone.now()
+            sale.unloaded_by = request.user
+            if sale.delivery_responsible_type == 'pickup':
+                sale.status = 'delivered'
+                sale.delivery_status = 'delivered'
+                sale.delivered_at = timezone.now()
+                sale.delivery_checked_at = timezone.now()
+                sale.delivery_confirmed_by = request.user
+            else:
+                sale.status = 'shipped'
+            sale.save(update_fields=[
+                'status',
+                'unloaded_at',
+                'unloaded_by',
+                'delivery_status',
+                'delivered_at',
+                'delivery_checked_at',
+                'delivery_confirmed_by',
+                'updated_at',
+            ])
 
         return Response(SaleSerializer(sale, context={'request': request}).data)
 

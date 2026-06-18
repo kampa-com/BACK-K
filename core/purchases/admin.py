@@ -12,8 +12,7 @@ class SupplierReturnItemInline(admin.TabularInline):
     model = SupplierReturnItem
     extra = 1
     raw_id_fields = ('product',)
-
-
+    
 @admin.register(Purchase)
 class PurchaseAdmin(admin.ModelAdmin):
     list_display = ('number', 'date', 'supplier', 'warehouse', 'payment_type', 'total_amount', 'status', 'created_at')
