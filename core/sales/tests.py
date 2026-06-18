@@ -955,6 +955,58 @@ class AgentSaleRequestApiTests(APITestCase):
         self.assertEqual(patch_response.status_code, 200)
         self.assertEqual(patch_response.data['note'], 'Updated by agent')
 
+    def test_agent_confirm_submits_draft_to_manager_without_stock_confirmation(self):
+        payload = {
+            'date': '2026-05-21',
+            'customer': self.customer.id,
+            'warehouse': self.warehouse.id,
+            'payment_type': 'cash',
+            'delivery_responsible_type': 'agent',
+            'items': [
+                {
+                    'product': self.product.id,
+                    'quantity': '2.00',
+                }
+            ]
+        }
+
+        create_response = self.client.post('/api/v1/sales/', payload, format='json')
+        self.assertEqual(create_response.status_code, 201)
+        sale_id = create_response.data['id']
+
+        self.client.force_authenticate(self.manager)
+        manager_list_before = self.client.get('/api/v1/sales/')
+        rows_before = manager_list_before.data['results'] if isinstance(manager_list_before.data, dict) and 'results' in manager_list_before.data else manager_list_before.data
+        self.assertEqual(len(rows_before), 0)
+
+        self.client.force_authenticate(self.agent)
+        submit_response = self.client.post(f'/api/v1/sales/{sale_id}/confirm/')
+        self.assertEqual(submit_response.status_code, 200)
+        self.assertEqual(submit_response.data['status'], 'draft')
+        self.assertIsNotNone(submit_response.data['submitted_to_admin_at'])
+
+        sale = Sale.objects.get(id=sale_id)
+        self.assertEqual(sale.status, 'draft')
+        self.assertIsNotNone(sale.submitted_to_admin_at)
+
+        patch_response = self.client.patch(
+            f'/api/v1/sales/{sale_id}/',
+            {'note': 'Agent cannot edit after submit'},
+            format='json',
+        )
+        self.assertEqual(patch_response.status_code, 403)
+
+        self.client.force_authenticate(self.manager)
+        manager_list_after = self.client.get('/api/v1/sales/')
+        rows_after = manager_list_after.data['results'] if isinstance(manager_list_after.data, dict) and 'results' in manager_list_after.data else manager_list_after.data
+        self.assertEqual(len(rows_after), 1)
+        self.assertEqual(rows_after[0]['id'], sale_id)
+        self.assertEqual(rows_after[0]['status'], 'draft')
+
+        confirm_response = self.client.post(f'/api/v1/sales/{sale_id}/confirm/')
+        self.assertEqual(confirm_response.status_code, 200)
+        self.assertEqual(confirm_response.data['status'], 'confirmed')
+
     def test_agent_can_create_sale_request_for_another_agents_customer_in_same_company(self):
         payload = {
             'date': '2026-05-21',

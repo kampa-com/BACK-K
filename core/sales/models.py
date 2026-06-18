@@ -146,6 +146,7 @@ class Sale(models.Model):
 
     created_at = models.DateTimeField('Р”Р°С‚Р° СЃРѕР·РґР°РЅРёСЏ', auto_now_add=True)
     updated_at = models.DateTimeField('Р”Р°С‚Р° РѕР±РЅРѕРІР»РµРЅРёСЏ', auto_now=True)
+    submitted_to_admin_at = models.DateTimeField('Дата отправки админу', null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -232,6 +233,10 @@ class Sale(models.Model):
     @property
     def is_stock_reserved(self):
         return False
+
+    @property
+    def is_submitted_to_admin(self):
+        return self.submitted_to_admin_at is not None
 
     def item_quantities_by_product(self):
         return {

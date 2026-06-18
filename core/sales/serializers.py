@@ -183,6 +183,7 @@ class SaleSerializer(serializers.ModelSerializer):
     payment_marked_by_name = serializers.CharField(source='payment_marked_by.get_full_name', read_only=True)
     payment_reviewed_by_name = serializers.CharField(source='payment_reviewed_by.get_full_name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    submitted_to_admin_at = serializers.DateTimeField(read_only=True)
     balance = serializers.ReadOnlyField()
     expenses_total = serializers.ReadOnlyField()
     net_amount = serializers.ReadOnlyField()
@@ -207,7 +208,7 @@ class SaleSerializer(serializers.ModelSerializer):
             'payment_rejection_note',
             'total_amount', 'paid_amount', 'balance', 'expenses_total',
             'net_amount', 'note',
-            'created_at', 'updated_at', 'created_by', 'created_by_name', 'items'
+            'created_at', 'updated_at', 'submitted_to_admin_at', 'created_by', 'created_by_name', 'items'
         )
         read_only_fields = (
             'id', 'number', 'status', 'delivery_status', 'delivered_at',
@@ -217,7 +218,7 @@ class SaleSerializer(serializers.ModelSerializer):
             'payment_marked_at', 'payment_marked_amount', 'payment_marked_by',
             'payment_reviewed_at', 'payment_reviewed_by',
             'payment_rejection_note', 'total_amount', 'paid_amount',
-            'created_at', 'updated_at', 'created_by', 'company'
+            'created_at', 'updated_at', 'submitted_to_admin_at', 'created_by', 'company'
         )
         extra_kwargs = {
             'customer': {'required': False, 'allow_null': True},
@@ -485,6 +486,7 @@ class SaleListSerializer(serializers.ModelSerializer):
     unloaded_by_name = serializers.CharField(source='unloaded_by.get_full_name', read_only=True)
     payment_marked_by_name = serializers.CharField(source='payment_marked_by.get_full_name', read_only=True)
     payment_reviewed_by_name = serializers.CharField(source='payment_reviewed_by.get_full_name', read_only=True)
+    submitted_to_admin_at = serializers.DateTimeField(read_only=True)
     balance = serializers.ReadOnlyField()
     expenses_total = serializers.ReadOnlyField()
     net_amount = serializers.ReadOnlyField()
@@ -501,7 +503,7 @@ class SaleListSerializer(serializers.ModelSerializer):
             'delivery_status_display', 'total_amount', 'paid_amount', 'balance',
             'expenses_total', 'net_amount', 'unloaded_at', 'unloaded_by_name',
             'payment_marked_at', 'payment_marked_amount', 'payment_marked_by_name',
-            'payment_reviewed_at', 'payment_reviewed_by_name', 'items'
+            'payment_reviewed_at', 'payment_reviewed_by_name', 'submitted_to_admin_at', 'items'
         )
 
     def get_customer_name(self, obj):

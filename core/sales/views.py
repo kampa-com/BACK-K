@@ -8,6 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
 from django.db.models import Q
+from django.utils import timezone
 from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
 
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
@@ -80,6 +81,11 @@ class SaleViewSet(viewsets.ModelViewSet):
                 Q(created_by=self.request.user) |
                 Q(delivery_responsible_type='agent', assigned_agent=self.request.user)
             ).distinct()
+        queryset = queryset.exclude(
+            created_by__role='agent',
+            status='draft',
+            submitted_to_admin_at__isnull=True,
+        )
         if self.request.user.role == 'warehouse_worker':
             return queryset.filter(status='confirmed')
         return queryset
@@ -177,7 +183,12 @@ class SaleViewSet(viewsets.ModelViewSet):
     def update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
             sale = self.get_object()
-            if request.user.role == 'agent' and sale.created_by_id == request.user.id and sale.status == 'draft':
+            if (
+                request.user.role == 'agent'
+                and sale.created_by_id == request.user.id
+                and sale.status == 'draft'
+                and sale.submitted_to_admin_at is None
+            ):
                 try:
                     return super().update(request, *args, **kwargs)
                 except InsufficientStockError as exc:
@@ -195,7 +206,12 @@ class SaleViewSet(viewsets.ModelViewSet):
     def partial_update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
             sale = self.get_object()
-            if request.user.role == 'agent' and sale.created_by_id == request.user.id and sale.status == 'draft':
+            if (
+                request.user.role == 'agent'
+                and sale.created_by_id == request.user.id
+                and sale.status == 'draft'
+                and sale.submitted_to_admin_at is None
+            ):
                 try:
                     return super().partial_update(request, *args, **kwargs)
                 except InsufficientStockError as exc:
@@ -213,7 +229,12 @@ class SaleViewSet(viewsets.ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
             sale = self.get_object()
-            if request.user.role == 'agent' and sale.created_by_id == request.user.id and sale.status == 'draft':
+            if (
+                request.user.role == 'agent'
+                and sale.created_by_id == request.user.id
+                and sale.status == 'draft'
+                and sale.submitted_to_admin_at is None
+            ):
                 return super().destroy(request, *args, **kwargs)
             return Response({'detail': 'РЈРґР°Р»СЏС‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
         sale = self.get_object()
@@ -344,9 +365,6 @@ class SaleViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def confirm(self, request, pk=None):
         """Confirm sale and send it to warehouse queue."""
-        if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Подтверждать продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
-
         sale = self.get_object()
 
         if sale.status != 'draft':
@@ -354,6 +372,23 @@ class SaleViewSet(viewsets.ModelViewSet):
                 {'detail': 'Можно подтвердить только черновик'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        if request.user.role == 'agent':
+            if sale.created_by_id != request.user.id:
+                return Response({'detail': 'Можно отправить только свой черновик.'}, status=status.HTTP_403_FORBIDDEN)
+            if sale.submitted_to_admin_at is not None:
+                return Response({'detail': 'Этот черновик уже отправлен админу.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            sale.submitted_to_admin_at = timezone.now()
+            sale.save(update_fields=['submitted_to_admin_at'])
+            return Response({
+                'detail': 'Черновик отправлен админу.',
+                'status': sale.status,
+                'submitted_to_admin_at': sale.submitted_to_admin_at,
+            })
+
+        if request.user.role not in MANAGER_ROLES:
+            return Response({'detail': 'Подтверждать продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
 
         try:
             validate_sale_stock_availability(
@@ -370,7 +405,6 @@ class SaleViewSet(viewsets.ModelViewSet):
         sale.save(update_fields=['status'])
 
         return Response({'detail': 'Продажа подтверждена и отправлена на склад', 'status': sale.status})
-
     @action(detail=True, methods=['post'])
     def unload(self, request, pk=None):
         """Warehouse unloads goods and writes them off stock."""
