@@ -1,8 +1,9 @@
-from rest_framework import viewsets, filters, status
+﻿from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
+from django.db.models import Q
 from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
 from companies.utils import get_default_company
@@ -50,7 +51,11 @@ class CustomerViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         queryset = Customer.objects.select_related('agent', 'company', 'created_by')
         if self.request.user.role == 'agent':
-            return queryset.filter(company_id__in=get_visible_company_ids_for_user(self.request.user)).distinct()
+            return queryset.filter(
+                company_id__in=get_visible_company_ids_for_user(self.request.user)
+            ).filter(
+                Q(agent=self.request.user) | Q(agent__isnull=True)
+            ).distinct()
         return queryset
 
     @action(detail=False, methods=['get'])
@@ -60,18 +65,18 @@ class CustomerViewSet(viewsets.ModelViewSet):
         return paginate_response(request, queryset, CustomerSelectSerializer, context={'request': request})
 
     def create(self, request, *args, **kwargs):
-        if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Создавать клиентов может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role not in MANAGER_ROLES and request.user.role != 'agent':
+            return Response({'detail': 'РЎРѕР·РґР°РІР°С‚СЊ РєР»РёРµРЅС‚РѕРІ РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
         return super().create(request, *args, **kwargs)
 
     def update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Изменять клиентов может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'РР·РјРµРЅСЏС‚СЊ РєР»РёРµРЅС‚РѕРІ РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
         return super().update(request, *args, **kwargs)
 
     def partial_update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Изменять клиентов может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'РР·РјРµРЅСЏС‚СЊ РєР»РёРµРЅС‚РѕРІ РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
         return super().partial_update(request, *args, **kwargs)
 
     @action(detail=True, methods=['get'])
@@ -110,8 +115,8 @@ class CustomerViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def add_manual_debt(self, request, pk=None):
-        if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Добавлять долг вручную может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role not in MANAGER_ROLES and request.user.role != 'agent':
+            return Response({'detail': 'Р”РѕР±Р°РІР»СЏС‚СЊ РґРѕР»Рі РІСЂСѓС‡РЅСѓСЋ РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
 
         customer = self.get_object()
         serializer = CustomerManualDebtSerializer(data=request.data)
@@ -131,8 +136,8 @@ class CustomerViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def settle_manual_debt(self, request, pk=None):
-        if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Списывать долг вручную может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role not in MANAGER_ROLES and request.user.role != 'agent':
+            return Response({'detail': 'РЎРїРёСЃС‹РІР°С‚СЊ РґРѕР»Рі РІСЂСѓС‡РЅСѓСЋ РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
 
         customer = self.get_object()
         serializer = ManualDebtSettlementSerializer(data=request.data)
@@ -140,7 +145,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
 
         amount = serializer.validated_data['amount']
         if amount > customer.balance:
-            return Response({'amount': 'Сумма списания не может быть больше текущего долга.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'amount': 'РЎСѓРјРјР° СЃРїРёСЃР°РЅРёСЏ РЅРµ РјРѕР¶РµС‚ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ С‚РµРєСѓС‰РµРіРѕ РґРѕР»РіР°.'}, status=status.HTTP_400_BAD_REQUEST)
 
         entry = DebtEntry.objects.create(
             date=serializer.validated_data['date'],
@@ -236,7 +241,7 @@ class SupplierViewSet(viewsets.ModelViewSet):
 
         amount = serializer.validated_data['amount']
         if amount > supplier.balance:
-            return Response({'amount': 'Сумма списания не может быть больше текущего долга.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'amount': 'РЎСѓРјРјР° СЃРїРёСЃР°РЅРёСЏ РЅРµ РјРѕР¶РµС‚ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ С‚РµРєСѓС‰РµРіРѕ РґРѕР»РіР°.'}, status=status.HTTP_400_BAD_REQUEST)
 
         entry = DebtEntry.objects.create(
             date=serializer.validated_data['date'],

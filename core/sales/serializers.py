@@ -282,6 +282,8 @@ class SaleSerializer(serializers.ModelSerializer):
             selected_agent = attrs.get('assigned_agent', assigned_agent)
             if selected_customer and selected_customer.company_id not in get_visible_company_ids_for_user(request.user):
                 raise serializers.ValidationError({'customer': 'Р С’Р С–Р ВµР Р…РЎвЂљ Р СР С•Р В¶Р ВµРЎвЂљ РЎРѓР С•Р В·Р Т‘Р В°Р Р†Р В°РЎвЂљРЎРЉ Р В·Р В°РЎРЏР Р†Р С”Р С‘ РЎвЂљР С•Р В»РЎРЉР С”Р С• Р Т‘Р В»РЎРЏ РЎРѓР Р†Р С•Р С‘РЎвЂ¦ Р С”Р В»Р С‘Р ВµР Р…РЎвЂљР С•Р Р†.'})
+            if selected_customer and selected_customer.agent_id not in {None, request.user.id}:
+                raise serializers.ValidationError({'customer': 'Агент может выбрать только своего клиента или клиента без агента.'})
             if selected_agent and selected_agent.id != request.user.id:
                 raise serializers.ValidationError({'assigned_agent': 'Р С’Р С–Р ВµР Р…РЎвЂљ Р Р…Р Вµ Р СР С•Р В¶Р ВµРЎвЂљ Р Р…Р В°Р В·Р Р…Р В°РЎвЂЎР В°РЎвЂљРЎРЉ Р Т‘РЎР‚РЎС“Р С–Р С•Р С–Р С• Р В°Р С–Р ВµР Р…РЎвЂљР В° Р Р…Р В° РЎРѓР Р†Р С•РЎР‹ Р В·Р В°РЎРЏР Р†Р С”РЎС“.'})
 

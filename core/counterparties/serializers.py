@@ -26,8 +26,11 @@ class CustomerSerializer(serializers.ModelSerializer):
         return value
 
     def create(self, validated_data):
-        validated_data['created_by'] = self.context['request'].user
+        request = self.context['request']
+        validated_data['created_by'] = request.user
         validated_data.setdefault('company', get_default_company())
+        if request.user.role == 'agent':
+            validated_data['agent'] = request.user
         return super().create(validated_data)
 
 

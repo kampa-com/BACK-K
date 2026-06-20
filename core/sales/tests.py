@@ -902,12 +902,21 @@ class AgentSaleRequestApiTests(APITestCase):
             company=self.company,
             warehouse=self.warehouse,
             selling_price=Decimal('100.00'),
+            vip_price=Decimal('90.00'),
+            regional_price=Decimal('80.00'),
             created_by=self.manager,
         )
         Stock.objects.create(
             product=self.product,
             warehouse=self.warehouse,
             quantity=Decimal('15.00'),
+        )
+        self.unassigned_customer = Customer.objects.create(
+            name='Unassigned Customer',
+            company=self.company,
+            phone='+996555777000',
+            agent=None,
+            created_by=self.manager,
         )
         self.client.force_authenticate(self.agent)
 
@@ -1007,7 +1016,62 @@ class AgentSaleRequestApiTests(APITestCase):
         self.assertEqual(confirm_response.status_code, 200)
         self.assertEqual(confirm_response.data['status'], 'confirmed')
 
-    def test_agent_can_create_sale_request_for_another_agents_customer_in_same_company(self):
+    def test_agent_can_submit_admin_created_draft_assigned_to_agent(self):
+        self.client.force_authenticate(self.manager)
+        create_response = self.client.post(
+            '/api/v1/sales/',
+            {
+                'date': '2026-05-21',
+                'customer': self.customer.id,
+                'warehouse': self.warehouse.id,
+                'payment_type': 'cash',
+                'delivery_responsible_type': 'agent',
+                'assigned_agent': self.agent.id,
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '2.00',
+                    }
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(create_response.status_code, 201)
+        sale_id = create_response.data['id']
+
+        self.client.force_authenticate(self.agent)
+        submit_response = self.client.post(f'/api/v1/sales/{sale_id}/confirm/')
+
+        self.assertEqual(submit_response.status_code, 200)
+        self.assertEqual(submit_response.data['status'], 'draft')
+        self.assertIsNotNone(submit_response.data['submitted_to_admin_at'])
+
+        sale = Sale.objects.get(id=sale_id)
+        self.assertEqual(sale.assigned_agent_id, self.agent.id)
+        self.assertIsNotNone(sale.submitted_to_admin_at)
+
+    def test_agent_can_create_sale_request_for_unassigned_customer(self):
+        payload = {
+            'date': '2026-05-21',
+            'customer': self.unassigned_customer.id,
+            'warehouse': self.warehouse.id,
+            'payment_type': 'cash',
+            'delivery_responsible_type': 'agent',
+            'items': [
+                {
+                    'product': self.product.id,
+                    'quantity': '1.00',
+                }
+            ]
+        }
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['customer'], self.unassigned_customer.id)
+        self.assertEqual(response.data['assigned_agent'], self.agent.id)
+
+    def test_agent_cannot_create_sale_request_for_another_agents_customer_in_same_company(self):
         payload = {
             'date': '2026-05-21',
             'customer': self.foreign_customer.id,
@@ -1024,9 +1088,30 @@ class AgentSaleRequestApiTests(APITestCase):
 
         response = self.client.post('/api/v1/sales/', payload, format='json')
 
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('customer', response.data['errors'])
+
+    def test_agent_can_choose_price_type_for_sale_request(self):
+        payload = {
+            'date': '2026-05-21',
+            'customer': self.customer.id,
+            'warehouse': self.warehouse.id,
+            'payment_type': 'cash',
+            'delivery_responsible_type': 'agent',
+            'price_type': 'vip',
+            'items': [
+                {
+                    'product': self.product.id,
+                    'quantity': '2.00',
+                }
+            ]
+        }
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data['customer'], self.foreign_customer.id)
-        self.assertEqual(response.data['assigned_agent'], self.agent.id)
+        self.assertEqual(response.data['price_type'], 'vip')
+        self.assertEqual(response.data['items'][0]['price'], '90.00')
 
     def test_agent_cannot_create_sale_request_for_customer_from_another_company(self):
         foreign_company = Company.objects.create(

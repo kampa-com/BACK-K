@@ -374,7 +374,7 @@ class SaleViewSet(viewsets.ModelViewSet):
             )
 
         if request.user.role == 'agent':
-            if sale.created_by_id != request.user.id:
+            if sale.created_by_id != request.user.id and sale.assigned_agent_id != request.user.id:
                 return Response({'detail': 'Можно отправить только свой черновик.'}, status=status.HTTP_403_FORBIDDEN)
             if sale.submitted_to_admin_at is not None:
                 return Response({'detail': 'Этот черновик уже отправлен админу.'}, status=status.HTTP_400_BAD_REQUEST)

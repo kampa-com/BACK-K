@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth import update_session_auth_hash
+from django.db.models import Q
 from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
 
 from companies.utils import get_default_company
@@ -157,7 +158,11 @@ class UserViewSet(viewsets.ModelViewSet):
             default_company = get_default_company()
             company_ids = [default_company.id] if default_company else []
 
-        customers = Customer.objects.filter(company_id__in=company_ids).distinct()
+        customers = Customer.objects.filter(
+            company_id__in=company_ids
+        ).filter(
+            Q(agent=request.user) | Q(agent__isnull=True)
+        ).distinct()
         customers = apply_search(customers, request, ['name', 'phone', 'email', 'contact_person'])
         is_active = request.query_params.get('is_active')
         if is_active is not None:

@@ -245,7 +245,7 @@ class CounterpartyDebtHistoryTests(APITestCase):
         self.supplier.refresh_from_db()
         self.assertEqual(self.supplier.balance, Decimal('130.00'))
 
-    def test_agent_can_view_all_company_customers(self):
+    def test_agent_sees_only_own_and_unassigned_company_customers(self):
         other_agent = User.objects.create_user(
             email='other-company-agent@example.com',
             password='testpass123',
@@ -261,6 +261,13 @@ class CounterpartyDebtHistoryTests(APITestCase):
             agent=other_agent,
             created_by=self.manager,
         )
+        unassigned_customer = Customer.objects.create(
+            name='Unassigned Company Customer',
+            company=self.company,
+            phone='+996555777222',
+            agent=None,
+            created_by=self.manager,
+        )
         self.client.force_authenticate(self.agent)
 
         response = self.client.get('/api/v1/customers/')
@@ -269,7 +276,8 @@ class CounterpartyDebtHistoryTests(APITestCase):
         rows = response.data['results'] if isinstance(response.data, dict) else response.data
         self.assertEqual(len(rows), 2)
         returned_ids = {row['id'] for row in rows}
-        self.assertEqual(returned_ids, {self.customer.id, shared_customer.id})
+        self.assertEqual(returned_ids, {self.customer.id, unassigned_customer.id})
+        self.assertNotIn(shared_customer.id, returned_ids)
 
     def test_agent_without_company_membership_still_sees_default_company_customers(self):
         CompanyMember.objects.filter(company=self.company, user=self.agent).delete()
@@ -298,6 +306,51 @@ class CounterpartyDebtHistoryTests(APITestCase):
         self.assertIsNone(response.data['agent'])
         customer = Customer.objects.get(id=response.data['id'])
         self.assertIsNone(customer.agent)
+
+    def test_agent_can_create_customer_and_is_auto_assigned(self):
+        self.client.force_authenticate(self.agent)
+
+        response = self.client.post(
+            '/api/v1/customers/',
+            {
+                'name': 'Agent Created Customer',
+                'phone': '+996555818181',
+                'email': 'agent-created@example.com',
+                'price_type': 'regional',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['agent'], self.agent.id)
+        customer = Customer.objects.get(id=response.data['id'])
+        self.assertEqual(customer.agent_id, self.agent.id)
+        self.assertEqual(customer.created_by_id, self.agent.id)
+        self.assertEqual(customer.price_type, 'regional')
+
+    def test_agent_cannot_assign_customer_to_another_agent_on_create(self):
+        other_agent = User.objects.create_user(
+            email='agent-create-other@example.com',
+            password='testpass123',
+            first_name='Another',
+            last_name='Agent',
+            role='agent',
+        )
+        self.client.force_authenticate(self.agent)
+
+        response = self.client.post(
+            '/api/v1/customers/',
+            {
+                'name': 'Wrong Agent Customer',
+                'phone': '+996555828282',
+                'agent': other_agent.id,
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        customer = Customer.objects.get(id=response.data['id'])
+        self.assertEqual(customer.agent_id, self.agent.id)
 
     def test_customer_select_supports_search_and_returns_select_shape(self):
         other_customer = Customer.objects.create(
