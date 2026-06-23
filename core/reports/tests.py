@@ -1,6 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from accounts.models import User
@@ -132,7 +133,7 @@ class ReportsApiTests(APITestCase):
             created_by=self.manager,
         )
         Payment.objects.create(
-            date=date(2026, 6, 10),
+            date=timezone.localdate(),
             company=self.company,
             cashbox=self.cashbox,
             direction='out',
@@ -185,3 +186,15 @@ class ReportsApiTests(APITestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['finance']['expenses_today'], '150.00')
+
+
+    def test_agent_dashboard_includes_debts_section(self):
+        self.client.force_authenticate(self.agent)
+
+        response = self.client.get('/api/v1/dashboard/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['debts']['customers_count'], 1)
+        self.assertEqual(response.data['debts']['total_balance'], '600.00')
+        debt_link = next(link for link in response.data['quick_links'] if link['url'] == '/api/v1/users/my_debts/')
+        self.assertEqual(debt_link['count'], 1)

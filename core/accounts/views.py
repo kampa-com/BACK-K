@@ -1,10 +1,11 @@
+from decimal import Decimal
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth import update_session_auth_hash
 from django.db.models import Q
-from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
+from utils.api import StandardResultsSetPagination, apply_date_range, apply_ordering, apply_search, paginate_response
 
 from companies.utils import get_default_company
 from .models import User
@@ -161,7 +162,7 @@ class UserViewSet(viewsets.ModelViewSet):
         customers = Customer.objects.filter(
             company_id__in=company_ids
         ).filter(
-            Q(agent=request.user) | Q(agent__isnull=True)
+            Q(agent=request.user)
         ).distinct()
         customers = apply_search(customers, request, ['name', 'phone', 'email', 'contact_person'])
         is_active = request.query_params.get('is_active')
@@ -169,6 +170,42 @@ class UserViewSet(viewsets.ModelViewSet):
             customers = customers.filter(is_active=is_active.lower() in {'1', 'true', 'yes'})
         customers = apply_ordering(customers, request, ['name', 'created_at', 'balance'], ['name'])
         return paginate_response(request, customers, CustomerListSerializer)
+
+    @action(detail=False, methods=['get'])
+    def my_debts(self, request):
+        """Debt section for current agent customers."""
+        if not getattr(request.user, 'is_authenticated', False) or getattr(request.user, 'role', None) != 'agent':
+            return Response({'detail': '???????????????? ???????????? ????????????'}, status=status.HTTP_403_FORBIDDEN)
+
+        from counterparties.models import Customer
+        from counterparties.serializers import CustomerListSerializer
+
+        company_ids = list(request.user.companies.values_list('id', flat=True))
+        if not company_ids:
+            default_company = get_default_company()
+            company_ids = [default_company.id] if default_company else []
+
+        debts = Customer.objects.filter(
+            company_id__in=company_ids,
+            agent=request.user,
+            balance__gt=0,
+        ).distinct()
+        debts = apply_search(debts, request, ['name', 'phone', 'email', 'contact_person'])
+        debts = apply_ordering(debts, request, ['name', 'created_at', 'balance'], ['-balance', 'name'])
+
+        paginator = StandardResultsSetPagination()
+        page = paginator.paginate_queryset(debts, request)
+        serializer = CustomerListSerializer(page if page is not None else debts, many=True)
+        customers_payload = paginator.get_paginated_response(serializer.data).data if page is not None else serializer.data
+        total_balance = sum((customer.balance for customer in debts), Decimal('0.00'))
+
+        return Response({
+            'summary': {
+                'customers_count': debts.count(),
+                'total_balance': f'{Decimal(total_balance):.2f}',
+            },
+            'customers': customers_payload,
+        })
 
     @action(detail=False, methods=['get'])
     def my_sales(self, request):

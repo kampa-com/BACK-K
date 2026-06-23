@@ -1,8 +1,10 @@
+from decimal import Decimal
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from accounts.models import User
 from companies.models import Company, CompanyMember
+from counterparties.models import Customer, DebtEntry
 
 
 class ChangePasswordApiTests(APITestCase):
@@ -125,6 +127,71 @@ class ChangePasswordApiTests(APITestCase):
         }, format='json')
         self.assertEqual(new_password_login.status_code, status.HTTP_200_OK)
 
+
+
+    def test_company_admin_can_assign_customers_to_agent_from_user_side(self):
+        admin = User.objects.create_user(
+            email='admin-assign@example.com',
+            password='AdminPass123!',
+            first_name='Admin',
+            last_name='Assign',
+            role='company_admin',
+        )
+        agent = User.objects.create_user(
+            email='agent-assign@example.com',
+            password='AgentPass123!',
+            first_name='Agent',
+            last_name='Assign',
+            role='agent',
+        )
+        other_agent = User.objects.create_user(
+            email='other-agent-assign@example.com',
+            password='OtherPass123!',
+            first_name='Other',
+            last_name='Assign',
+            role='agent',
+        )
+        company = Company.objects.create(
+            name='Assign Co',
+            legal_name='Assign Co LLC',
+            inn='777777777',
+            address='Bishkek',
+            phone='+996555303030',
+            created_by=admin,
+        )
+        CompanyMember.objects.create(company=company, user=admin, role='admin')
+        CompanyMember.objects.create(company=company, user=agent, role='employee')
+        CompanyMember.objects.create(company=company, user=other_agent, role='employee')
+        customer_a = Customer.objects.create(
+            name='Customer A',
+            company=company,
+            phone='+996555111111',
+            created_by=admin,
+        )
+        customer_b = Customer.objects.create(
+            name='Customer B',
+            company=company,
+            phone='+996555222222',
+            agent=other_agent,
+            created_by=admin,
+        )
+
+        self.client.force_authenticate(user=admin)
+        response = self.client.patch(
+            f'/api/v1/users/{agent.id}/',
+            {
+                'role': 'agent',
+                'assigned_customer_ids': [customer_a.id, customer_b.id],
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        customer_a.refresh_from_db()
+        customer_b.refresh_from_db()
+        self.assertEqual(customer_a.agent_id, agent.id)
+        self.assertEqual(customer_b.agent_id, agent.id)
+
     def test_non_admin_cannot_change_other_user_password(self):
         manager = User.objects.create_user(
             email='manager2@example.com',
@@ -148,3 +215,76 @@ class ChangePasswordApiTests(APITestCase):
         }, format='json')
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+
+class AgentDebtsApiTests(APITestCase):
+    def setUp(self):
+        self.manager = User.objects.create_user(
+            email='agent-debts-manager@example.com',
+            password='testpass123',
+            first_name='Manager',
+            last_name='Debts',
+            role='manager',
+        )
+        self.agent = User.objects.create_user(
+            email='agent-debts@example.com',
+            password='testpass123',
+            first_name='Agent',
+            last_name='Debts',
+            role='agent',
+        )
+        self.other_agent = User.objects.create_user(
+            email='agent-debts-other@example.com',
+            password='testpass123',
+            first_name='Other',
+            last_name='Agent',
+            role='agent',
+        )
+        self.company = Company.objects.create(
+            name='Agent Debts Co',
+            legal_name='Agent Debts Co LLC',
+            inn='123123123',
+            address='Bishkek',
+            phone='+996555100000',
+            created_by=self.manager,
+        )
+        CompanyMember.objects.create(company=self.company, user=self.agent, role='employee')
+        CompanyMember.objects.create(company=self.company, user=self.other_agent, role='employee')
+        self.customer = Customer.objects.create(
+            name='Debt Customer',
+            company=self.company,
+            phone='+996555101010',
+            agent=self.agent,
+            created_by=self.manager,
+        )
+        Customer.objects.create(
+            name='Other Debt Customer',
+            company=self.company,
+            phone='+996555202020',
+            agent=self.other_agent,
+            created_by=self.manager,
+            balance=Decimal('50.00'),
+        )
+        DebtEntry.objects.create(
+            date='2026-06-20',
+            company=self.company,
+            customer=self.customer,
+            source_type='manual',
+            direction='increase',
+            amount=Decimal('125.00'),
+            note='Agent customer debt',
+            created_by=self.manager,
+        )
+        self.client.force_authenticate(self.agent)
+
+    def test_agent_can_view_only_own_customer_debts(self):
+        response = self.client.get('/api/v1/users/my_debts/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['summary']['customers_count'], 1)
+        self.assertEqual(response.data['summary']['total_balance'], '125.00')
+        rows = response.data['customers']['results'] if isinstance(response.data['customers'], dict) else response.data['customers']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], self.customer.id)
+        self.assertEqual(rows[0]['balance'], '125.00')

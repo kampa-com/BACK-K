@@ -54,7 +54,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
             return queryset.filter(
                 company_id__in=get_visible_company_ids_for_user(self.request.user)
             ).filter(
-                Q(agent=self.request.user) | Q(agent__isnull=True)
+                Q(agent=self.request.user)
             ).distinct()
         return queryset
 
@@ -66,7 +66,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES and request.user.role != 'agent':
-            return Response({'detail': 'РЎРѕР·РґР°РІР°С‚СЊ РєР»РёРµРЅС‚РѕРІ РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': '?????????????????? ???????????????? ?????????? ???????????? ????????????????.'}, status=status.HTTP_403_FORBIDDEN)
         return super().create(request, *args, **kwargs)
 
     def update(self, request, *args, **kwargs):

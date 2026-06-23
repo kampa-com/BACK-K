@@ -7,6 +7,13 @@ from warehouses.models import Stock
 from .models import Category, Product, ProductPackage
 
 
+def get_request_agent_price_type(serializer):
+    request = serializer.context.get('request')
+    if request and getattr(request.user, 'role', None) == 'agent':
+        return request.user.agent_price_type
+    return None
+
+
 class CategorySerializer(serializers.ModelSerializer):
     """Serializer for Category model"""
 
@@ -48,6 +55,8 @@ class CategoryListSerializer(serializers.ModelSerializer):
 
 class ProductPackageSerializer(serializers.ModelSerializer):
     id = serializers.IntegerField(required=False)
+    effective_price = serializers.SerializerMethodField()
+    effective_price_type = serializers.SerializerMethodField()
 
     class Meta:
         model = ProductPackage
@@ -61,15 +70,31 @@ class ProductPackageSerializer(serializers.ModelSerializer):
             'selling_price',
             'vip_price',
             'regional_price',
+            'effective_price',
+            'effective_price_type',
             'is_active',
         )
 
     def validate_units_count(self, value):
         if value <= 0:
             raise serializers.ValidationError(
-                'Р С™Р С•Р В»Р С‘РЎвЂЎР ВµРЎРѓРЎвЂљР Р†Р С• Р ВµР Т‘Р С‘Р Р…Р С‘РЎвЂ  Р Р† РЎС“Р С—Р В°Р С”Р С•Р Р†Р С”Р Вµ Р Т‘Р С•Р В»Р В¶Р Р…Р С• Р В±РЎвЂ№РЎвЂљРЎРЉ Р В±Р С•Р В»РЎРЉРЎв‚¬Р Вµ Р Р…РЎС“Р В»РЎРЏ.'
+                '?????????????????????????????????????????? ????????????????????????? ???? ???????????????????????????????? ???????????????????????? ?????????????????? ????????????????????????? ????????????????.'
             )
         return value
+
+    def get_effective_price(self, obj):
+        agent_price_type = get_request_agent_price_type(self)
+        price = obj.get_price_for_type(agent_price_type) if agent_price_type else obj.selling_price
+        return f'{price:.2f}'
+
+    def get_effective_price_type(self, obj):
+        return get_request_agent_price_type(self) or 'standard'
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if get_request_agent_price_type(self):
+            data['selling_price'] = data['effective_price']
+        return data
 
 
 class ProductSerializer(serializers.ModelSerializer):
@@ -81,6 +106,8 @@ class ProductSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
     margin = serializers.ReadOnlyField()
     unit_display = serializers.CharField(source='get_unit_display', read_only=True)
+    effective_price = serializers.SerializerMethodField()
+    effective_price_type = serializers.SerializerMethodField()
     packages = ProductPackageSerializer(many=True, required=False)
 
     class Meta:
@@ -103,6 +130,8 @@ class ProductSerializer(serializers.ModelSerializer):
             'selling_price',
             'vip_price',
             'regional_price',
+            'effective_price',
+            'effective_price_type',
             'margin',
             'min_stock',
             'image',
@@ -115,11 +144,25 @@ class ProductSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ('id', 'created_at', 'updated_at', 'created_by', 'company')
 
+    def get_effective_price(self, obj):
+        agent_price_type = get_request_agent_price_type(self)
+        price = obj.get_price_for_type(agent_price_type) if agent_price_type else obj.selling_price
+        return f'{price:.2f}'
+
+    def get_effective_price_type(self, obj):
+        return get_request_agent_price_type(self) or 'standard'
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if get_request_agent_price_type(self):
+            data['selling_price'] = data['effective_price']
+        return data
+
     def validate(self, attrs):
         warehouse = attrs.get('warehouse', getattr(self.instance, 'warehouse', None))
         if not warehouse:
             raise serializers.ValidationError(
-                {'warehouse': 'Р вЂќР В»РЎРЏ РЎвЂљР С•Р Р†Р В°РЎР‚Р В° Р Р…РЎС“Р В¶Р Р…Р С• Р Р†РЎвЂ№Р В±РЎР‚Р В°РЎвЂљРЎРЉ РЎРѓР С”Р В»Р В°Р Т‘.'}
+                {'warehouse': '????????????? ????????????????????????? ???????????????????? ?????????????????????????????? ????????????????????.'}
             )
 
         company = attrs.get('company')
@@ -130,7 +173,7 @@ class ProductSerializer(serializers.ModelSerializer):
 
         if company and warehouse.company_id != company.id:
             raise serializers.ValidationError(
-                {'warehouse': 'РЎРєР»Р°Рґ РґРѕР»Р¶РµРЅ РїСЂРёРЅР°РґР»РµР¶Р°С‚СЊ С‚РѕР№ Р¶Рµ РєРѕРјРїР°РЅРёРё, С‡С‚Рѕ Рё С‚РѕРІР°СЂ.'}
+                {'warehouse': '?????????? ???????????? ???????????????????????? ?????? ???? ????????????????, ?????? ?? ??????????.'}
             )
         return attrs
 
@@ -166,7 +209,7 @@ class ProductSerializer(serializers.ModelSerializer):
                 package = existing_packages.get(package_id)
                 if package is None:
                     raise serializers.ValidationError(
-                        {'packages': f'РЈРїР°РєРѕРІРєР° {package_id} РЅРµ РїСЂРёРЅР°РґР»РµР¶РёС‚ СЌС‚РѕРјСѓ С‚РѕРІР°СЂСѓ.'}
+                        {'packages': f'???????????????? {package_id} ???? ?????????????????????? ?????????? ????????????.'}
                     )
             else:
                 package = existing_packages_by_name.get(package_name)
@@ -180,7 +223,7 @@ class ProductSerializer(serializers.ModelSerializer):
             duplicate_package = existing_packages_by_name.get(package_name)
             if package_name and duplicate_package is not None and duplicate_package.id != package.id:
                 raise serializers.ValidationError(
-                    {'packages': f'РЈ С‚РѕРІР°СЂР° СѓР¶Рµ РµСЃС‚СЊ СѓРїР°РєРѕРІРєР° СЃ РЅР°Р·РІР°РЅРёРµРј "{package_name}".'}
+                    {'packages': f'?? ???????????? ?????? ???????? ???????????????? ?? ?????????????????? "{package_name}".'}
                 )
 
             old_name = package.name
@@ -210,6 +253,8 @@ class ProductListSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source='category.name', read_only=True)
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     unit_display = serializers.CharField(source='get_unit_display', read_only=True)
+    effective_price = serializers.SerializerMethodField()
+    effective_price_type = serializers.SerializerMethodField()
     packages = ProductPackageSerializer(many=True, read_only=True)
     total_stock = serializers.SerializerMethodField()
     reserved_stock = serializers.SerializerMethodField()
@@ -231,12 +276,28 @@ class ProductListSerializer(serializers.ModelSerializer):
             'selling_price',
             'vip_price',
             'regional_price',
+            'effective_price',
+            'effective_price_type',
             'is_active',
             'packages',
             'total_stock',
             'reserved_stock',
             'available_stock',
         )
+
+    def get_effective_price(self, obj):
+        agent_price_type = get_request_agent_price_type(self)
+        price = obj.get_price_for_type(agent_price_type) if agent_price_type else obj.selling_price
+        return f'{price:.2f}'
+
+    def get_effective_price_type(self, obj):
+        return get_request_agent_price_type(self) or 'standard'
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if get_request_agent_price_type(self):
+            data['selling_price'] = data['effective_price']
+        return data
 
     def _get_stock_totals(self, obj):
         total_stock = getattr(obj, 'total_stock', None)

@@ -2,7 +2,58 @@ from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from djoser.serializers import UserCreateSerializer as BaseUserCreateSerializer
 from djoser.serializers import UserSerializer as BaseUserSerializer
+from companies.utils import get_default_company
+from counterparties.models import Customer
 from .models import User
+
+
+class AgentCustomerAssignmentMixin:
+    assigned_customer_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        allow_empty=True,
+    )
+    assigned_customers_count = serializers.IntegerField(source='assigned_customers.count', read_only=True)
+
+    def validate_assigned_customer_ids(self, value):
+        role = self.initial_data.get('role', getattr(self.instance, 'role', None))
+        if role != 'agent' and value:
+            raise serializers.ValidationError('????????? ???????? ????? ?????? ???????????? ? ????? agent.')
+        return value
+
+    def _allowed_company_ids(self):
+        request = self.context.get('request')
+        if not request:
+            return None
+        if getattr(request.user, 'role', None) == 'super_admin':
+            return None
+        company_ids = list(request.user.companies.values_list('id', flat=True))
+        if company_ids:
+            return company_ids
+        default_company = get_default_company()
+        return [default_company.id] if default_company else []
+
+    def _sync_assigned_customers(self, user, customer_ids):
+        if customer_ids is None:
+            return
+
+        allowed_company_ids = self._allowed_company_ids()
+        queryset = Customer.objects.filter(id__in=customer_ids)
+        if allowed_company_ids is not None:
+            queryset = queryset.filter(company_id__in=allowed_company_ids)
+
+        found_ids = set(queryset.values_list('id', flat=True))
+        missing_ids = sorted(set(customer_ids) - found_ids)
+        if missing_ids:
+            raise serializers.ValidationError({
+                'assigned_customer_ids': f'??????? ?? ??????? ??? ??????????: {", ".join(str(item) for item in missing_ids)}'
+            })
+
+        current = Customer.objects.filter(agent=user)
+        if allowed_company_ids is not None:
+            current = current.filter(company_id__in=allowed_company_ids)
+        current.exclude(id__in=customer_ids).update(agent=None)
+        queryset.update(agent=user)
 
 
 class UserCreateSerializer(BaseUserCreateSerializer):
@@ -16,12 +67,13 @@ class UserCreateSerializer(BaseUserCreateSerializer):
 class UserSerializer(BaseUserSerializer):
     """Serializer for user data"""
     full_name = serializers.CharField(source='get_full_name', read_only=True)
+    agent_price_type_display = serializers.CharField(source='get_agent_price_type_display', read_only=True)
 
     class Meta(BaseUserSerializer.Meta):
         model = User
         fields = (
             'id', 'email', 'first_name', 'last_name', 'phone', 'full_name',
-            'role', 'is_active', 'date_joined', 'last_login'
+            'role', 'agent_price_type', 'agent_price_type_display', 'is_active', 'date_joined', 'last_login'
         )
         read_only_fields = ('id', 'date_joined', 'last_login')
 
@@ -30,28 +82,38 @@ class UserListSerializer(serializers.ModelSerializer):
     """Serializer for user list"""
     full_name = serializers.CharField(source='get_full_name', read_only=True)
     role_display = serializers.CharField(source='get_role_display', read_only=True)
+    agent_price_type_display = serializers.CharField(source='get_agent_price_type_display', read_only=True)
 
     class Meta:
         model = User
-        fields = ('id', 'email', 'full_name', 'role', 'role_display', 'is_active')
+        fields = ('id', 'email', 'full_name', 'role', 'role_display', 'agent_price_type', 'agent_price_type_display', 'is_active')
 
 
-class UserAdminCreateSerializer(serializers.ModelSerializer):
+class UserAdminCreateSerializer(AgentCustomerAssignmentMixin, serializers.ModelSerializer):
     """Serializer for admin-created users."""
     password = serializers.CharField(write_only=True, min_length=6)
     full_name = serializers.CharField(source='get_full_name', read_only=True)
+    assigned_customer_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        allow_empty=True,
+    )
+    assigned_customers_count = serializers.IntegerField(source='assigned_customers.count', read_only=True)
 
     class Meta:
         model = User
         fields = (
             'id', 'email', 'first_name', 'last_name', 'phone', 'full_name',
-            'role', 'password', 'is_active'
+            'role', 'agent_price_type', 'assigned_customer_ids', 'assigned_customers_count', 'password', 'is_active'
         )
         read_only_fields = ('id', 'full_name')
 
     def create(self, validated_data):
         password = validated_data.pop('password')
-        return User.objects.create_user(password=password, **validated_data)
+        assigned_customer_ids = validated_data.pop('assigned_customer_ids', None)
+        user = User.objects.create_user(password=password, **validated_data)
+        self._sync_assigned_customers(user, assigned_customer_ids)
+        return user
 
 
 class UserUpdateSerializer(serializers.ModelSerializer):
@@ -62,18 +124,31 @@ class UserUpdateSerializer(serializers.ModelSerializer):
         fields = ('first_name', 'last_name', 'phone')
 
 
-class UserAdminUpdateSerializer(serializers.ModelSerializer):
+class UserAdminUpdateSerializer(AgentCustomerAssignmentMixin, serializers.ModelSerializer):
     """Serializer for admin user updates."""
     full_name = serializers.CharField(source='get_full_name', read_only=True)
+    assigned_customer_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        allow_empty=True,
+    )
+    assigned_customers_count = serializers.IntegerField(source='assigned_customers.count', read_only=True)
 
     class Meta:
         model = User
         fields = (
             'id', 'email', 'first_name', 'last_name', 'phone', 'full_name',
-            'role', 'is_active'
+            'role', 'agent_price_type', 'assigned_customer_ids', 'assigned_customers_count', 'is_active'
         )
         read_only_fields = ('id', 'full_name')
 
+
+
+    def update(self, instance, validated_data):
+        assigned_customer_ids = validated_data.pop('assigned_customer_ids', None)
+        user = super().update(instance, validated_data)
+        self._sync_assigned_customers(user, assigned_customer_ids)
+        return user
 
 class ChangePasswordSerializer(serializers.Serializer):
     """Serializer for changing password"""

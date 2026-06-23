@@ -45,11 +45,18 @@ class User(AbstractBaseUser, PermissionsMixin):
         ('employee', 'Сотрудник'),
     ]
 
+    PRICE_TYPE_CHOICES = [
+        ('vip', 'VIP ????'),
+        ('regional', '???????????? ????'),
+        ('standard', '??????????? ????'),
+    ]
+
     email = models.EmailField('Email', unique=True)
     first_name = models.CharField('Имя', max_length=150)
     last_name = models.CharField('Фамилия', max_length=150)
     phone = models.CharField('Телефон', max_length=20, blank=True)
     role = models.CharField('Роль', max_length=20, choices=ROLE_CHOICES, default='employee')
+    agent_price_type = models.CharField('??? ???? ??????', max_length=20, choices=PRICE_TYPE_CHOICES, default='standard')
     token_version = models.PositiveIntegerField('Версия токена', default=0)
 
     is_active = models.BooleanField('Активен', default=True)

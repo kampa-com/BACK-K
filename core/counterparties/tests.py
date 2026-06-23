@@ -245,7 +245,7 @@ class CounterpartyDebtHistoryTests(APITestCase):
         self.supplier.refresh_from_db()
         self.assertEqual(self.supplier.balance, Decimal('130.00'))
 
-    def test_agent_sees_only_own_and_unassigned_company_customers(self):
+    def test_agent_sees_only_assigned_company_customers(self):
         other_agent = User.objects.create_user(
             email='other-company-agent@example.com',
             password='testpass123',
@@ -274,10 +274,11 @@ class CounterpartyDebtHistoryTests(APITestCase):
 
         self.assertEqual(response.status_code, 200)
         rows = response.data['results'] if isinstance(response.data, dict) else response.data
-        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows), 1)
         returned_ids = {row['id'] for row in rows}
-        self.assertEqual(returned_ids, {self.customer.id, unassigned_customer.id})
+        self.assertEqual(returned_ids, {self.customer.id})
         self.assertNotIn(shared_customer.id, returned_ids)
+        self.assertNotIn(unassigned_customer.id, returned_ids)
 
     def test_agent_without_company_membership_still_sees_default_company_customers(self):
         CompanyMember.objects.filter(company=self.company, user=self.agent).delete()

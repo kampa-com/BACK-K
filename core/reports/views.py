@@ -445,6 +445,7 @@ class DashboardView(APIView):
     def get_agent_dashboard(self, user):
         sales = Sale.objects.filter(delivery_responsible_type='agent', assigned_agent=user)
         returns = SaleReturn.objects.filter(sale__delivery_responsible_type='agent', sale__assigned_agent=user)
+        debt_customers = Customer.objects.filter(agent=user, balance__gt=0)
 
         return {
             'customers_count': Customer.objects.filter(agent=user).count(),
@@ -460,19 +461,28 @@ class DashboardView(APIView):
                 'confirmed_count': returns.filter(status='confirmed').count(),
                 'total_amount': serialize_decimal(aggregate_money(returns, 'total_amount')),
             },
+            'debts': {
+                'customers_count': debt_customers.count(),
+                'total_balance': serialize_decimal(sum((customer.balance for customer in debt_customers), Decimal('0.00'))),
+            },
             'quick_links': [
                 {
-                    'title': 'Мои доставки',
+                    'title': '?????? ????????????????',
                     'count': sales.filter(status='shipped').count(),
                     'url': '/api/v1/sales/my_deliveries/',
                 },
                 {
-                    'title': 'Ожидают отметки оплаты',
+                    'title': '?????????????? ?????????????? ????????????',
                     'count': sales.filter(status='delivered').count(),
                     'url': '/api/v1/sales/my_deliveries/',
                 },
                 {
-                    'title': 'Мои возвраты',
+                    'title': '?????????? ???????? ????????????????',
+                    'count': debt_customers.count(),
+                    'url': '/api/v1/users/my_debts/',
+                },
+                {
+                    'title': '?????? ????????????????',
                     'count': returns.count(),
                     'url': '/api/v1/users/my_returns/',
                 },

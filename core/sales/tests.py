@@ -858,6 +858,7 @@ class AgentSaleRequestApiTests(APITestCase):
             first_name='Field',
             last_name='Agent',
             role='agent',
+            agent_price_type='regional',
         )
         self.other_agent = User.objects.create_user(
             email='other-agent@example.com',
@@ -919,6 +920,15 @@ class AgentSaleRequestApiTests(APITestCase):
             created_by=self.manager,
         )
         self.client.force_authenticate(self.agent)
+
+    def test_agent_sees_only_own_effective_product_price(self):
+        response = self.client.get('/api/v1/products/?page_size=100')
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.data['results'] if isinstance(response.data, dict) else response.data
+        self.assertEqual(rows[0]['effective_price_type'], 'regional')
+        self.assertEqual(rows[0]['effective_price'], '80.00')
+        self.assertEqual(rows[0]['selling_price'], '80.00')
 
     def test_agent_can_load_products_and_warehouses_for_sale_request_form(self):
         products_response = self.client.get('/api/v1/products/?page_size=100')
@@ -1050,7 +1060,7 @@ class AgentSaleRequestApiTests(APITestCase):
         self.assertEqual(sale.assigned_agent_id, self.agent.id)
         self.assertIsNotNone(sale.submitted_to_admin_at)
 
-    def test_agent_can_create_sale_request_for_unassigned_customer(self):
+    def test_agent_cannot_create_sale_request_for_unassigned_customer(self):
         payload = {
             'date': '2026-05-21',
             'customer': self.unassigned_customer.id,
@@ -1067,9 +1077,8 @@ class AgentSaleRequestApiTests(APITestCase):
 
         response = self.client.post('/api/v1/sales/', payload, format='json')
 
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data['customer'], self.unassigned_customer.id)
-        self.assertEqual(response.data['assigned_agent'], self.agent.id)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('customer', response.data['errors'])
 
     def test_agent_cannot_create_sale_request_for_another_agents_customer_in_same_company(self):
         payload = {
@@ -1091,14 +1100,13 @@ class AgentSaleRequestApiTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('customer', response.data['errors'])
 
-    def test_agent_can_choose_price_type_for_sale_request(self):
+    def test_agent_sale_request_uses_agent_price_type_automatically(self):
         payload = {
             'date': '2026-05-21',
             'customer': self.customer.id,
             'warehouse': self.warehouse.id,
             'payment_type': 'cash',
             'delivery_responsible_type': 'agent',
-            'price_type': 'vip',
             'items': [
                 {
                     'product': self.product.id,
@@ -1110,8 +1118,8 @@ class AgentSaleRequestApiTests(APITestCase):
         response = self.client.post('/api/v1/sales/', payload, format='json')
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data['price_type'], 'vip')
-        self.assertEqual(response.data['items'][0]['price'], '90.00')
+        self.assertEqual(response.data['price_type'], 'regional')
+        self.assertEqual(response.data['items'][0]['price'], '80.00')
 
     def test_agent_cannot_create_sale_request_for_customer_from_another_company(self):
         foreign_company = Company.objects.create(
@@ -1147,7 +1155,7 @@ class AgentSaleRequestApiTests(APITestCase):
         response = self.client.post('/api/v1/sales/', payload, format='json')
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn('customer', response.data)
+        self.assertIn('customer', response.data['errors'])
 
     def test_assigned_agent_can_continue_delivery_flow_in_my_deliveries(self):
         self.client.force_authenticate(self.manager)
