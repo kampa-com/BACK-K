@@ -554,6 +554,38 @@ class PurchaseInvoiceApiTests(APITestCase):
             note__startswith='[auto_purchase_return]',
         ).exists())
 
+    def test_edit_received_purchase_with_insufficient_free_stock_returns_400(self):
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        self.client.force_authenticate(self.warehouse_worker)
+        self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/receive/',
+            {'note': 'Accepted on warehouse'},
+            format='json'
+        )
+
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        stock.quantity = Decimal('1.00')
+        stock.save(update_fields=['quantity', 'updated_at'])
+
+        self.client.force_authenticate(self.manager)
+        response = self.client.patch(
+            f'/api/v1/purchases/{self.purchase.id}/',
+            {
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '5.00',
+                        'price': '10.00',
+                    }
+                ],
+            },
+            format='json'
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('detail', response.data)
+
     def test_manager_can_delete_received_purchase_with_safe_stock_rollback(self):
         self.purchase.status = 'confirmed'
         self.purchase.save(update_fields=['status'])

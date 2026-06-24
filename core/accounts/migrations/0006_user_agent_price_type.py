@@ -12,10 +12,10 @@ class Migration(migrations.Migration):
             model_name='user',
             name='agent_price_type',
             field=models.CharField(
-                choices=[('vip', 'VIP ????'), ('regional', '???????????? ????'), ('standard', '??????????? ????')],
+                choices=[('vip', 'VIP цена'), ('regional', 'Региональная цена'), ('standard', 'Стандартная цена')],
                 default='standard',
                 max_length=20,
-                verbose_name='??? ???? ??????',
+                verbose_name='Тип цены агента',
             ),
         ),
     ]

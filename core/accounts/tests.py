@@ -218,6 +218,20 @@ class ChangePasswordApiTests(APITestCase):
 
 
 
+class UserPriceTypeDisplayTests(APITestCase):
+    def test_agent_price_type_display_returns_readable_russian_label(self):
+        user = User.objects.create_user(
+            email='agent-price@example.com',
+            password='testpass123',
+            first_name='Price',
+            last_name='Agent',
+            role='agent',
+            agent_price_type='standard',
+        )
+
+        self.assertEqual(user.get_agent_price_type_display(), 'Стандартная цена')
+
+
 class AgentDebtsApiTests(APITestCase):
     def setUp(self):
         self.manager = User.objects.create_user(

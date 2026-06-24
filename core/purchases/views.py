@@ -50,6 +50,11 @@ class PurchaseViewSet(viewsets.ModelViewSet):
     ordering_fields = ['date', 'created_at', 'total_amount']
     ordering = ['-date', '-created_at']
 
+    @staticmethod
+    def _validation_error_response(exc):
+        detail = exc.message_dict if hasattr(exc, 'message_dict') else exc.messages
+        return Response({'detail': detail}, status=status.HTTP_400_BAD_REQUEST)
+
     def get_serializer_class(self):
         if self.action == 'list':
             return PurchaseListSerializer
@@ -115,12 +120,18 @@ class PurchaseViewSet(viewsets.ModelViewSet):
     def update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
             return Response({'detail': 'Изменять закупки может только менеджер'}, status=status.HTTP_403_FORBIDDEN)
-        return super().update(request, *args, **kwargs)
+        try:
+            return super().update(request, *args, **kwargs)
+        except ValidationError as exc:
+            return self._validation_error_response(exc)
 
     def partial_update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
             return Response({'detail': 'Изменять закупки может только менеджер'}, status=status.HTTP_403_FORBIDDEN)
-        return super().partial_update(request, *args, **kwargs)
+        try:
+            return super().partial_update(request, *args, **kwargs)
+        except ValidationError as exc:
+            return self._validation_error_response(exc)
 
     def destroy(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
@@ -142,8 +153,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
                 payment.delete()
             self.perform_destroy(purchase)
         except ValidationError as exc:
-            detail = exc.message_dict if hasattr(exc, 'message_dict') else exc.messages
-            return Response({'detail': detail}, status=status.HTTP_400_BAD_REQUEST)
+            return self._validation_error_response(exc)
         except ProtectedError:
             return Response(
                 {'detail': 'Нельзя удалить закупку, пока с ней связаны платежи или другие защищенные документы.'},
@@ -164,8 +174,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         try:
             purchase.change_status(serializer.validated_data['status'], request.user)
         except ValidationError as exc:
-            detail = exc.message_dict if hasattr(exc, 'message_dict') else exc.messages
-            return Response({'detail': detail}, status=status.HTTP_400_BAD_REQUEST)
+            return self._validation_error_response(exc)
         purchase.refresh_from_db()
         return Response(PurchaseSerializer(purchase, context={'request': request}).data)
 
