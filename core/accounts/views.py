@@ -162,7 +162,7 @@ class UserViewSet(viewsets.ModelViewSet):
         customers = Customer.objects.filter(
             company_id__in=company_ids
         ).filter(
-            Q(agent=request.user)
+            Q(agents=request.user)
         ).distinct()
         customers = apply_search(customers, request, ['name', 'phone', 'email', 'contact_person'])
         is_active = request.query_params.get('is_active')
@@ -187,7 +187,7 @@ class UserViewSet(viewsets.ModelViewSet):
 
         debts = Customer.objects.filter(
             company_id__in=company_ids,
-            agent=request.user,
+            agents=request.user,
             balance__gt=0,
         ).distinct()
         debts = apply_search(debts, request, ['name', 'phone', 'email', 'contact_person'])

@@ -192,6 +192,117 @@ class ChangePasswordApiTests(APITestCase):
         self.assertEqual(customer_a.agent_id, agent.id)
         self.assertEqual(customer_b.agent_id, agent.id)
 
+    def test_company_admin_can_assign_one_customer_to_multiple_agents(self):
+        admin = User.objects.create_user(
+            email='admin-shared@example.com',
+            password='AdminPass123!',
+            first_name='Admin',
+            last_name='Shared',
+            role='company_admin',
+        )
+        first_agent = User.objects.create_user(
+            email='first-shared-agent@example.com',
+            password='AgentPass123!',
+            first_name='First',
+            last_name='Agent',
+            role='agent',
+        )
+        second_agent = User.objects.create_user(
+            email='second-shared-agent@example.com',
+            password='AgentPass123!',
+            first_name='Second',
+            last_name='Agent',
+            role='agent',
+        )
+        company = Company.objects.create(
+            name='Shared Assign Co',
+            legal_name='Shared Assign Co LLC',
+            inn='888888888',
+            address='Bishkek',
+            phone='+996555404040',
+            created_by=admin,
+        )
+        CompanyMember.objects.create(company=company, user=admin, role='admin')
+        CompanyMember.objects.create(company=company, user=first_agent, role='employee')
+        CompanyMember.objects.create(company=company, user=second_agent, role='employee')
+        customer = Customer.objects.create(
+            name='Shared Customer',
+            company=company,
+            phone='+996555333333',
+            created_by=admin,
+        )
+
+        self.client.force_authenticate(user=admin)
+        self.client.patch(
+            f'/api/v1/users/{first_agent.id}/',
+            {'role': 'agent', 'assigned_customer_ids': [customer.id]},
+            format='json',
+        )
+        response = self.client.patch(
+            f'/api/v1/users/{second_agent.id}/',
+            {'role': 'agent', 'assigned_customer_ids': [customer.id]},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        customer.refresh_from_db()
+        self.assertTrue(customer.agents.filter(id=first_agent.id).exists())
+        self.assertTrue(customer.agents.filter(id=second_agent.id).exists())
+
+    def test_company_admin_get_user_detail_includes_assigned_customers(self):
+        admin = User.objects.create_user(
+            email='admin-detail@example.com',
+            password='AdminPass123!',
+            first_name='Admin',
+            last_name='Detail',
+            role='company_admin',
+        )
+        agent = User.objects.create_user(
+            email='agent-detail@example.com',
+            password='AgentPass123!',
+            first_name='Agent',
+            last_name='Detail',
+            role='agent',
+        )
+        company = Company.objects.create(
+            name='Detail Co',
+            legal_name='Detail Co LLC',
+            inn='999999999',
+            address='Bishkek',
+            phone='+996555505050',
+            created_by=admin,
+        )
+        CompanyMember.objects.create(company=company, user=admin, role='admin')
+        CompanyMember.objects.create(company=company, user=agent, role='employee')
+        customer_a = Customer.objects.create(
+            name='Detail Customer A',
+            company=company,
+            phone='+996555414141',
+            email='detail-a@example.com',
+            created_by=admin,
+        )
+        customer_b = Customer.objects.create(
+            name='Detail Customer B',
+            company=company,
+            phone='+996555424242',
+            email='detail-b@example.com',
+            created_by=admin,
+        )
+        customer_a.agents.add(agent)
+        customer_b.agents.add(agent)
+        Customer.objects.filter(pk=customer_a.pk).update(agent_id=agent.id)
+
+        self.client.force_authenticate(user=admin)
+        response = self.client.get(f'/api/v1/users/{agent.id}/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['assigned_customers_count'], 2)
+        self.assertEqual(response.data['assigned_customer_ids'], [customer_a.id, customer_b.id])
+        self.assertEqual(len(response.data['assigned_customers']), 2)
+        self.assertEqual(response.data['assigned_customers'][0]['name'], 'Detail Customer A')
+        self.assertTrue(response.data['assigned_customers'][0]['is_primary'])
+        self.assertFalse(response.data['assigned_customers'][1]['is_primary'])
+
     def test_non_admin_cannot_change_other_user_password(self):
         manager = User.objects.create_user(
             email='manager2@example.com',

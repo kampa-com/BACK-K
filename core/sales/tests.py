@@ -1060,6 +1060,30 @@ class AgentSaleRequestApiTests(APITestCase):
         self.assertEqual(sale.assigned_agent_id, self.agent.id)
         self.assertIsNotNone(sale.submitted_to_admin_at)
 
+    def test_agent_can_create_sale_request_for_shared_customer(self):
+        self.foreign_customer.agents.add(self.agent)
+
+        response = self.client.post(
+            '/api/v1/sales/',
+            {
+                'date': '2026-05-21',
+                'customer': self.foreign_customer.id,
+                'warehouse': self.warehouse.id,
+                'payment_type': 'cash',
+                'delivery_responsible_type': 'agent',
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '1.00',
+                    }
+                ]
+            },
+            format='json'
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['assigned_agent'], self.agent.id)
+
     def test_agent_cannot_create_sale_request_for_unassigned_customer(self):
         payload = {
             'date': '2026-05-21',

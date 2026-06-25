@@ -181,8 +181,10 @@ class Sale(models.Model):
         else:
             self.retail_customer_name = ''
             self.retail_customer_phone = ''
-        if self.delivery_responsible_type == 'agent' and not self.assigned_agent_id and self.customer_id and self.customer.agent_id:
-            self.assigned_agent = self.customer.agent
+        if self.delivery_responsible_type == 'agent' and not self.assigned_agent_id and self.customer_id:
+            primary_agent = self.customer.get_primary_agent()
+            if primary_agent:
+                self.assigned_agent = primary_agent
         if self.customer_id and not self.price_type:
             self.price_type = self.customer.price_type
         super().save(*args, **kwargs)

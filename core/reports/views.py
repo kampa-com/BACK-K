@@ -445,10 +445,10 @@ class DashboardView(APIView):
     def get_agent_dashboard(self, user):
         sales = Sale.objects.filter(delivery_responsible_type='agent', assigned_agent=user)
         returns = SaleReturn.objects.filter(sale__delivery_responsible_type='agent', sale__assigned_agent=user)
-        debt_customers = Customer.objects.filter(agent=user, balance__gt=0)
+        debt_customers = Customer.objects.filter(agents=user, balance__gt=0).distinct()
 
         return {
-            'customers_count': Customer.objects.filter(agent=user).count(),
+            'customers_count': Customer.objects.filter(agents=user).distinct().count(),
             'sales': {
                 'shipped_count': sales.filter(status='shipped').count(),
                 'delivered_count': sales.filter(status='delivered').count(),
@@ -931,7 +931,7 @@ class DebtsReportView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        receivables_qs = Customer.objects.filter(balance__gt=0).select_related('agent').order_by('name')
+        receivables_qs = Customer.objects.filter(balance__gt=0).select_related('agent').prefetch_related('agents').order_by('name')
         payables_qs = Supplier.objects.filter(balance__gt=0).order_by('name')
         customer_search = (request.query_params.get('receivables_search') or request.query_params.get('search') or '').strip()
         supplier_search = (request.query_params.get('payables_search') or request.query_params.get('search') or '').strip()
@@ -954,8 +954,10 @@ class DebtsReportView(APIView):
                 'customer_id': customer.id,
                 'customer_name': customer.name,
                 'phone': customer.phone,
-                'agent_id': customer.agent_id,
-                'agent_name': customer.agent.get_full_name() if customer.agent_id else '',
+                'agent_id': customer.get_primary_agent().id if customer.get_primary_agent() else None,
+                'agent_name': customer.get_primary_agent().get_full_name() if customer.get_primary_agent() else '',
+                'agent_ids': list(customer.agents.values_list('id', flat=True)),
+                'agent_names': [agent.get_full_name() for agent in customer.agents.order_by('id')],
                 'balance': serialize_decimal(customer.balance),
             }
             for customer in receivables_qs

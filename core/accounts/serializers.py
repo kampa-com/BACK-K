@@ -49,11 +49,21 @@ class AgentCustomerAssignmentMixin:
                 'assigned_customer_ids': f'??????? ?? ??????? ??? ??????????: {", ".join(str(item) for item in missing_ids)}'
             })
 
-        current = Customer.objects.filter(agent=user)
+        current = Customer.objects.filter(agents=user)
         if allowed_company_ids is not None:
             current = current.filter(company_id__in=allowed_company_ids)
-        current.exclude(id__in=customer_ids).update(agent=None)
-        queryset.update(agent=user)
+
+        for customer in current.exclude(id__in=customer_ids).distinct():
+            customer.agents.remove(user)
+            next_primary = customer.agents.order_by('id').first()
+            desired_primary_id = next_primary.id if next_primary else None
+            if customer.agent_id != desired_primary_id:
+                Customer.objects.filter(pk=customer.pk).update(agent_id=desired_primary_id)
+
+        for customer in queryset.distinct():
+            customer.agents.add(user)
+            if customer.agent_id != user.id:
+                Customer.objects.filter(pk=customer.pk).update(agent_id=user.id)
 
 
 class UserCreateSerializer(BaseUserCreateSerializer):
@@ -68,14 +78,44 @@ class UserSerializer(BaseUserSerializer):
     """Serializer for user data"""
     full_name = serializers.CharField(source='get_full_name', read_only=True)
     agent_price_type_display = serializers.CharField(source='get_agent_price_type_display', read_only=True)
+    assigned_customer_ids = serializers.SerializerMethodField()
+    assigned_customers_count = serializers.SerializerMethodField()
+    assigned_customers = serializers.SerializerMethodField()
 
     class Meta(BaseUserSerializer.Meta):
         model = User
         fields = (
             'id', 'email', 'first_name', 'last_name', 'phone', 'full_name',
-            'role', 'agent_price_type', 'agent_price_type_display', 'is_active', 'date_joined', 'last_login'
+            'role', 'agent_price_type', 'agent_price_type_display',
+            'assigned_customer_ids', 'assigned_customers_count', 'assigned_customers',
+            'is_active', 'date_joined', 'last_login'
         )
         read_only_fields = ('id', 'date_joined', 'last_login')
+
+    def get_assigned_customer_ids(self, obj):
+        if obj.role != 'agent':
+            return []
+        return list(obj.assigned_customers.order_by('id').values_list('id', flat=True))
+
+    def get_assigned_customers_count(self, obj):
+        if obj.role != 'agent':
+            return 0
+        return obj.assigned_customers.count()
+
+    def get_assigned_customers(self, obj):
+        if obj.role != 'agent':
+            return []
+        customers = obj.assigned_customers.order_by('name')
+        return [
+            {
+                'id': customer.id,
+                'name': customer.name,
+                'phone': customer.phone,
+                'email': customer.email,
+                'is_primary': customer.agent_id == obj.id,
+            }
+            for customer in customers
+        ]
 
 
 class UserListSerializer(serializers.ModelSerializer):

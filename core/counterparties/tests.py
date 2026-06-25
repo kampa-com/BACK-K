@@ -280,6 +280,27 @@ class CounterpartyDebtHistoryTests(APITestCase):
         self.assertNotIn(shared_customer.id, returned_ids)
         self.assertNotIn(unassigned_customer.id, returned_ids)
 
+    def test_customer_can_be_visible_to_multiple_agents(self):
+        other_agent = User.objects.create_user(
+            email='shared-agent@example.com',
+            password='testpass123',
+            first_name='Shared',
+            last_name='Agent',
+            role='agent',
+        )
+        CompanyMember.objects.create(company=self.company, user=other_agent, role='employee')
+        self.customer.agents.add(other_agent)
+
+        self.client.force_authenticate(self.agent)
+        first_response = self.client.get('/api/v1/customers/')
+        first_rows = first_response.data['results'] if isinstance(first_response.data, dict) else first_response.data
+        self.assertEqual({row['id'] for row in first_rows}, {self.customer.id})
+
+        self.client.force_authenticate(other_agent)
+        second_response = self.client.get('/api/v1/customers/')
+        second_rows = second_response.data['results'] if isinstance(second_response.data, dict) else second_response.data
+        self.assertEqual({row['id'] for row in second_rows}, {self.customer.id})
+
     def test_agent_without_company_membership_still_sees_default_company_customers(self):
         CompanyMember.objects.filter(company=self.company, user=self.agent).delete()
         self.client.force_authenticate(self.agent)

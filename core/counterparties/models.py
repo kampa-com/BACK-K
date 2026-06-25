@@ -71,14 +71,43 @@ class Customer(CounterpartyBase):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name='assigned_customers',
+        related_name='primary_assigned_customers',
         verbose_name='Агент'
+    )
+    agents = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        blank=True,
+        related_name='assigned_customers',
+        verbose_name='Агенты'
     )
     price_type = models.CharField('Тип цены', max_length=20, choices=PRICE_TYPE_CHOICES, default='standard')
 
     class Meta(CounterpartyBase.Meta):
         verbose_name = 'Клиент'
         verbose_name_plural = 'Клиенты'
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if not self.pk:
+            return
+        if self.agent_id and not self.agents.filter(id=self.agent_id).exists():
+            self.agents.add(self.agent_id)
+        elif not self.agent_id:
+            primary_agent = self.agents.order_by('id').first()
+            if primary_agent:
+                type(self).objects.filter(pk=self.pk).update(agent_id=primary_agent.id)
+                self.agent_id = primary_agent.id
+
+    def get_primary_agent(self):
+        if self.agent_id:
+            return self.agent
+        return self.agents.order_by('id').first()
+
+    def has_agent(self, user_or_id):
+        agent_id = getattr(user_or_id, 'id', user_or_id)
+        if not agent_id:
+            return False
+        return self.agents.filter(id=agent_id).exists() or self.agent_id == agent_id
 
     def recalculate_balance(self):
         totals = self.debt_entries.values('direction').annotate(total=Sum('amount'))

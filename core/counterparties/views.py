@@ -49,12 +49,12 @@ class CustomerViewSet(viewsets.ModelViewSet):
         return CustomerSerializer
 
     def get_queryset(self):
-        queryset = Customer.objects.select_related('agent', 'company', 'created_by')
+        queryset = Customer.objects.select_related('agent', 'company', 'created_by').prefetch_related('agents')
         if self.request.user.role == 'agent':
             return queryset.filter(
                 company_id__in=get_visible_company_ids_for_user(self.request.user)
             ).filter(
-                Q(agent=self.request.user)
+                Q(agents=self.request.user)
             ).distinct()
         return queryset
 
