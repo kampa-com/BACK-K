@@ -42,6 +42,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
     search_fields = ['name', 'legal_name', 'inn', 'phone', 'email', 'contact_person']
     ordering_fields = ['name', 'created_at', 'balance']
     ordering = ['name']
+    select_search_fields = ['name', 'legal_name', 'inn', 'phone', 'email', 'contact_person']
 
     def get_serializer_class(self):
         if self.action == 'list':
@@ -60,8 +61,8 @@ class CustomerViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def select(self, request):
-        queryset = self.filter_queryset(self.get_queryset())
-        queryset = queryset.order_by('name')
+        queryset = self.get_queryset().order_by('name').distinct()
+        queryset = apply_search(queryset, request, self.select_search_fields)
         return paginate_response(request, queryset, CustomerSelectSerializer, context={'request': request})
 
     def create(self, request, *args, **kwargs):
@@ -169,6 +170,7 @@ class SupplierViewSet(viewsets.ModelViewSet):
     search_fields = ['name', 'legal_name', 'inn', 'phone', 'email', 'contact_person']
     ordering_fields = ['name', 'created_at', 'balance']
     ordering = ['name']
+    select_search_fields = ['name', 'legal_name', 'inn', 'phone', 'email', 'contact_person']
 
     def get_serializer_class(self):
         if self.action == 'list':
@@ -180,8 +182,8 @@ class SupplierViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def select(self, request):
-        queryset = self.filter_queryset(self.get_queryset())
-        queryset = queryset.order_by('name')
+        queryset = self.get_queryset().order_by('name').distinct()
+        queryset = apply_search(queryset, request, self.select_search_fields)
         return paginate_response(request, queryset, SupplierSelectSerializer, context={'request': request})
 
     @action(detail=True, methods=['get'])

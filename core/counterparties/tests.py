@@ -397,6 +397,33 @@ class CounterpartyDebtHistoryTests(APITestCase):
         self.assertEqual(rows[0]['label'], 'Select Target Customer')
         self.assertEqual(rows[0]['phone'], '+996555909090')
 
+    def test_customer_select_supports_pagination(self):
+        Customer.objects.create(
+            name='Alpha Customer',
+            company=self.company,
+            phone='+996555909091',
+            agent=self.agent,
+            created_by=self.manager,
+        )
+        Customer.objects.create(
+            name='Beta Customer',
+            company=self.company,
+            phone='+996555909092',
+            agent=self.agent,
+            created_by=self.manager,
+        )
+        self.client.force_authenticate(self.agent)
+
+        response = self.client.get('/api/v1/customers/select/?page=2&page_size=1')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 3)
+        self.assertIsNotNone(response.data['next'])
+        self.assertIsNotNone(response.data['previous'])
+        rows = response.data['results']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['label'], 'Beta Customer')
+
     def test_supplier_select_supports_pagination_and_search(self):
         Supplier.objects.create(
             name='Alpha Supplier',
