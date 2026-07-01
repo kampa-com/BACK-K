@@ -155,6 +155,13 @@ class SaleViewSet(viewsets.ModelViewSet):
             'errors': errors,
         }
 
+    def _can_warehouse_edit_sale(self, request, sale):
+        return (
+            request.user.role == 'warehouse_worker'
+            and sale.status == 'confirmed'
+            and not sale.is_stock_written_off
+        )
+
     def create(self, request, *args, **kwargs):
         if request.user.role not in SALE_CREATE_ROLES:
             return Response({'detail': 'Создавать продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
@@ -188,7 +195,7 @@ class SaleViewSet(viewsets.ModelViewSet):
                 and sale.created_by_id == request.user.id
                 and sale.status == 'draft'
                 and sale.submitted_to_admin_at is None
-            ):
+            ) or self._can_warehouse_edit_sale(request, sale):
                 try:
                     return super().update(request, *args, **kwargs)
                 except InsufficientStockError as exc:
@@ -211,7 +218,7 @@ class SaleViewSet(viewsets.ModelViewSet):
                 and sale.created_by_id == request.user.id
                 and sale.status == 'draft'
                 and sale.submitted_to_admin_at is None
-            ):
+            ) or self._can_warehouse_edit_sale(request, sale):
                 try:
                     return super().partial_update(request, *args, **kwargs)
                 except InsufficientStockError as exc:

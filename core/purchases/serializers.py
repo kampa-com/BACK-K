@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 from django.utils import timezone
 
@@ -214,13 +216,78 @@ class PurchaseSerializer(serializers.ModelSerializer):
         purchase.calculate_total()
         return purchase
 
+    @staticmethod
+    def _item_identity(item_data):
+        package = item_data.get('package')
+        return {
+            'product_id': item_data['product'].id,
+            'quantity': item_data.get('quantity'),
+            'package_id': package.id if package else None,
+            'package_quantity': item_data.get('package_quantity'),
+        }
+
+    @staticmethod
+    def _existing_item_identity(item):
+        selection = getattr(item, 'package_selection', None)
+        return {
+            'product_id': item.product_id,
+            'quantity': item.quantity,
+            'package_id': selection.package_id if selection else None,
+            'package_quantity': selection.package_quantity if selection else None,
+        }
+
+    def _is_price_only_items_update(self, instance, items_data):
+        existing_items = list(
+            instance.items.select_related('product', 'package_selection__package').order_by('id')
+        )
+        if len(existing_items) != len(items_data):
+            return False
+
+        return all(
+            self._existing_item_identity(existing_item) == self._item_identity(item_data)
+            for existing_item, item_data in zip(existing_items, items_data)
+        )
+
+    @staticmethod
+    def _calculate_received_total(instance):
+        total = Decimal('0.00')
+        for item in PurchaseItem.objects.filter(purchase=instance):
+            accepted_quantity = item.accepted_quantity
+            if accepted_quantity == 0 and item.returned_quantity == 0:
+                accepted_quantity = item.quantity
+            total += accepted_quantity * item.price
+        instance.total_amount = total
+        instance.save(update_fields=['total_amount'])
+        return total
+
+    def _update_item_prices(self, instance, items_data):
+        existing_items = list(instance.items.order_by('id'))
+        for existing_item, item_data in zip(existing_items, items_data):
+            package = item_data.get('package')
+            price = item_data.get('price')
+            if price is None:
+                price = package.purchase_price / package.units_count if package else item_data['product'].purchase_price
+            if existing_item.price != price:
+                existing_item.price = price
+                existing_item.save(update_fields=['price'])
+
+        if instance.status == 'received':
+            self._calculate_received_total(instance)
+        else:
+            instance.calculate_total()
+
     def update(self, instance, validated_data):
         items_data = validated_data.pop('items', None)
         validated_data.pop('use_driver', False)
         user = self.context['request'].user
 
         warehouse_will_change = 'warehouse' in validated_data and validated_data.get('warehouse') != instance.warehouse
-        stock_affecting_update = items_data is not None or warehouse_will_change
+        price_only_items_update = (
+            items_data is not None
+            and not warehouse_will_change
+            and self._is_price_only_items_update(instance, items_data)
+        )
+        stock_affecting_update = (items_data is not None and not price_only_items_update) or warehouse_will_change
         if instance.status == 'received' and stock_affecting_update:
             instance.rollback_received_state(user, target_status='arrived' if instance.arrived_at else 'confirmed')
 
@@ -231,7 +298,9 @@ class PurchaseSerializer(serializers.ModelSerializer):
             setattr(instance, attr, value)
         instance.save()
 
-        if items_data is not None:
+        if price_only_items_update:
+            self._update_item_prices(instance, items_data)
+        elif items_data is not None:
             instance.items.all().delete()
             for item_data in items_data:
                 package = item_data.pop('package', None)

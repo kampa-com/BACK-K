@@ -454,6 +454,33 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertEqual(arrive_response.data['status'], 'arrived')
         self.assertEqual(arrive_response.data['supplier_driver_name'], 'Supplier Driver')
 
+    def test_warehouse_worker_can_edit_purchase_before_receiving(self):
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        self.client.force_authenticate(self.warehouse_worker)
+
+        response = self.client.patch(
+            f'/api/v1/purchases/{self.purchase.id}/',
+            {
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '4.00',
+                        'price': '11.00',
+                    }
+                ],
+            },
+            format='json'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.purchase.refresh_from_db()
+        item = self.purchase.items.get()
+        self.assertEqual(self.purchase.status, 'confirmed')
+        self.assertEqual(item.quantity, Decimal('4.00'))
+        self.assertEqual(item.price, Decimal('11.00'))
+        self.assertEqual(self.purchase.total_amount, Decimal('44.00'))
+
     def test_warehouse_worker_can_receive_confirmed_purchase(self):
         self.purchase.status = 'confirmed'
         self.purchase.save(update_fields=['status'])
@@ -553,6 +580,54 @@ class PurchaseInvoiceApiTests(APITestCase):
             status='draft',
             note__startswith='[auto_purchase_return]',
         ).exists())
+
+    def test_manager_can_edit_received_purchase_price_without_stock_rollback(self):
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        self.client.force_authenticate(self.warehouse_worker)
+        self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/receive/',
+            {'note': 'Accepted on warehouse'},
+            format='json'
+        )
+
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        stock.quantity = Decimal('0.00')
+        stock.save(update_fields=['quantity', 'updated_at'])
+
+        self.client.force_authenticate(self.manager)
+        response = self.client.patch(
+            f'/api/v1/purchases/{self.purchase.id}/',
+            {
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '3.00',
+                        'price': '12.00',
+                    }
+                ],
+            },
+            format='json'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.purchase.refresh_from_db()
+        self.purchase_item.refresh_from_db()
+        stock.refresh_from_db()
+
+        self.assertEqual(self.purchase.status, 'received')
+        self.assertEqual(self.purchase.total_amount, Decimal('36.00'))
+        self.assertEqual(self.purchase_item.price, Decimal('12.00'))
+        self.assertEqual(self.purchase_item.accepted_quantity, Decimal('3.00'))
+        self.assertEqual(stock.quantity, Decimal('0.00'))
+        self.assertFalse(
+            StockMovement.objects.filter(
+                reference_type='purchase_receipt_reversal',
+                reference_id=self.purchase.id,
+            ).exists()
+        )
+        self.supplier.refresh_from_db()
+        self.assertEqual(self.supplier.balance, Decimal('36.00'))
 
     def test_edit_received_purchase_with_insufficient_free_stock_returns_400(self):
         self.purchase.status = 'confirmed'

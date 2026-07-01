@@ -117,17 +117,24 @@ class PurchaseViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Создавать закупки может только менеджер'}, status=status.HTTP_403_FORBIDDEN)
         return super().create(request, *args, **kwargs)
 
+    def _can_edit_purchase(self, request, purchase):
+        if request.user.role in MANAGER_ROLES:
+            return True
+        return request.user.role == 'warehouse_worker' and purchase.status != 'received'
+
     def update(self, request, *args, **kwargs):
-        if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Изменять закупки может только менеджер'}, status=status.HTTP_403_FORBIDDEN)
+        purchase = self.get_object()
+        if not self._can_edit_purchase(request, purchase):
+            return Response({'detail': 'Purchases can be edited by managers, or by warehouse before receiving.'}, status=status.HTTP_403_FORBIDDEN)
         try:
             return super().update(request, *args, **kwargs)
         except ValidationError as exc:
             return self._validation_error_response(exc)
 
     def partial_update(self, request, *args, **kwargs):
-        if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Изменять закупки может только менеджер'}, status=status.HTTP_403_FORBIDDEN)
+        purchase = self.get_object()
+        if not self._can_edit_purchase(request, purchase):
+            return Response({'detail': 'Purchases can be edited by managers, or by warehouse before receiving.'}, status=status.HTTP_403_FORBIDDEN)
         try:
             return super().partial_update(request, *args, **kwargs)
         except ValidationError as exc:

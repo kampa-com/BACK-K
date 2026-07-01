@@ -24,6 +24,13 @@ class SaleInvoiceApiTests(APITestCase):
             last_name='Manager',
             role='manager',
         )
+        self.warehouse_worker = User.objects.create_user(
+            email='warehouse-sale@example.com',
+            password='testpass123',
+            first_name='Sale',
+            last_name='Warehouse',
+            role='warehouse_worker',
+        )
         self.agent = User.objects.create_user(
             email='agent-invoice@example.com',
             password='testpass123',
@@ -102,6 +109,41 @@ class SaleInvoiceApiTests(APITestCase):
         self.assertEqual(len(response.data['items']), 1)
         self.assertEqual(response.data['items'][0]['product_name'], self.product.name)
 
+    def test_warehouse_worker_can_edit_confirmed_sale_before_unload(self):
+        self.sale.status = 'confirmed'
+        self.sale.unloaded_at = None
+        self.sale.unloaded_by = None
+        self.sale.save(update_fields=['status', 'unloaded_at', 'unloaded_by'])
+        Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('10.00'),
+        )
+        self.client.force_authenticate(self.warehouse_worker)
+
+        response = self.client.patch(
+            f'/api/v1/sales/{self.sale.id}/',
+            {
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '3.00',
+                        'price': '25.00',
+                    }
+                ],
+            },
+            format='json'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.sale.refresh_from_db()
+        item = self.sale.items.get()
+        self.assertEqual(self.sale.status, 'confirmed')
+        self.assertIsNone(self.sale.unloaded_at)
+        self.assertEqual(item.quantity, Decimal('3.00'))
+        self.assertEqual(self.sale.total_amount, Decimal('75.00'))
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        self.assertEqual(stock.quantity, Decimal('10.00'))
     def test_sale_can_be_marked_on_credit(self):
         sale = Sale.objects.create(
             number='S-INV-002',
