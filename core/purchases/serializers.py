@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from rest_framework import serializers
+from django.db import transaction
 from django.utils import timezone
 
 from companies.utils import get_default_company
@@ -276,45 +277,156 @@ class PurchaseSerializer(serializers.ModelSerializer):
         else:
             instance.calculate_total()
 
-    def update(self, instance, validated_data):
-        items_data = validated_data.pop('items', None)
-        validated_data.pop('use_driver', False)
-        user = self.context['request'].user
+    @staticmethod
+    def _received_quantity_for_item(item):
+        if item.accepted_quantity != 0 or item.returned_quantity != 0:
+            return item.accepted_quantity
+        return item.quantity
 
-        warehouse_will_change = 'warehouse' in validated_data and validated_data.get('warehouse') != instance.warehouse
-        price_only_items_update = (
-            items_data is not None
-            and not warehouse_will_change
-            and self._is_price_only_items_update(instance, items_data)
-        )
-        stock_affecting_update = (items_data is not None and not price_only_items_update) or warehouse_will_change
-        if instance.status == 'received' and stock_affecting_update:
-            instance.rollback_received_state(user, target_status='arrived' if instance.arrived_at else 'confirmed')
+    @staticmethod
+    def _add_quantity(quantities, warehouse_id, product_id, quantity):
+        key = (warehouse_id, product_id)
+        quantities[key] = quantities.get(key, Decimal('0.00')) + quantity
 
-        if 'assigned_driver' in validated_data and validated_data.get('assigned_driver') and not instance.assigned_at:
-            validated_data['assigned_at'] = timezone.now()
+    def _sync_received_purchase_stock_delta(self, instance, previous_warehouse, items_data, user):
+        from warehouses.models import Stock, StockMovement
 
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
-        instance.save()
+        old_quantities = {}
+        for item in instance.items.select_related('product'):
+            quantity = self._received_quantity_for_item(item)
+            if quantity:
+                self._add_quantity(old_quantities, previous_warehouse.id, item.product_id, quantity)
 
-        if price_only_items_update:
-            self._update_item_prices(instance, items_data)
-        elif items_data is not None:
+        new_quantities = {}
+        for item_data in items_data:
+            quantity = item_data['quantity']
+            if quantity:
+                self._add_quantity(new_quantities, instance.warehouse_id, item_data['product'].id, quantity)
+
+        deltas = {}
+        for key, quantity in old_quantities.items():
+            deltas[key] = deltas.get(key, Decimal('0.00')) - quantity
+        for key, quantity in new_quantities.items():
+            deltas[key] = deltas.get(key, Decimal('0.00')) + quantity
+
+        for (warehouse_id, product_id), delta in deltas.items():
+            if delta >= 0:
+                continue
+            stock = Stock.objects.select_for_update().filter(
+                warehouse_id=warehouse_id,
+                product_id=product_id,
+            ).first()
+            available_quantity = stock.available if stock else Decimal('0.00')
+            required_quantity = -delta
+            if not stock or available_quantity < required_quantity:
+                raise serializers.ValidationError({
+                    'items': (
+                        'Not enough stock to reduce received purchase quantity. '
+                        f'Available: {available_quantity}, required: {required_quantity}.'
+                    )
+                })
+
+        for (warehouse_id, product_id), delta in deltas.items():
+            if delta == 0:
+                continue
+            stock, _ = Stock.objects.select_for_update().get_or_create(
+                warehouse_id=warehouse_id,
+                product_id=product_id,
+            )
+            if delta > 0:
+                stock.quantity += delta
+                movement_type = 'in'
+                movement_quantity = delta
+            else:
+                stock.quantity += delta
+                movement_type = 'out'
+                movement_quantity = -delta
+            stock.save(update_fields=['quantity', 'updated_at'])
+            StockMovement.objects.create(
+                product_id=product_id,
+                warehouse_id=warehouse_id,
+                movement_type=movement_type,
+                quantity=movement_quantity,
+                reference_type='purchase_receipt_adjustment',
+                reference_id=instance.id,
+                note=f'Purchase {instance.number} received edit delta',
+                created_by=user,
+            )
+
+    def _replace_received_items_without_rollback(self, instance, previous_warehouse, items_data, user):
+        with transaction.atomic():
+            self._sync_received_purchase_stock_delta(instance, previous_warehouse, items_data, user)
             instance.items.all().delete()
+            instance._delete_auto_supplier_returns()
             for item_data in items_data:
                 package = item_data.pop('package', None)
                 package_quantity = item_data.pop('package_quantity', None)
                 if item_data.get('price') is None:
                     item_data['price'] = package.purchase_price / package.units_count if package else item_data['product'].purchase_price
-                purchase_item = PurchaseItem.objects.create(purchase=instance, **item_data)
+                quantity = item_data['quantity']
+                purchase_item = PurchaseItem.objects.create(
+                    purchase=instance,
+                    accepted_quantity=quantity,
+                    returned_quantity=Decimal('0.00'),
+                    **item_data,
+                )
                 if package:
                     PurchaseItemPackage.objects.create(
                         purchase_item=purchase_item,
                         package=package,
                         package_quantity=package_quantity,
                     )
-            instance.calculate_total()
+            self._calculate_received_total(instance)
+
+    def update(self, instance, validated_data):
+        items_data = validated_data.pop('items', None)
+        validated_data.pop('use_driver', False)
+        user = self.context['request'].user
+
+        previous_warehouse = instance.warehouse
+        warehouse_will_change = 'warehouse' in validated_data and validated_data.get('warehouse') != instance.warehouse
+        price_only_items_update = (
+            items_data is not None
+            and not warehouse_will_change
+            and self._is_price_only_items_update(instance, items_data)
+        )
+
+        with transaction.atomic():
+            if 'assigned_driver' in validated_data and validated_data.get('assigned_driver') and not instance.assigned_at:
+                validated_data['assigned_at'] = timezone.now()
+
+            for attr, value in validated_data.items():
+                setattr(instance, attr, value)
+            instance.save()
+
+            if price_only_items_update:
+                self._update_item_prices(instance, items_data)
+            elif items_data is not None and instance.status == 'received':
+                self._replace_received_items_without_rollback(instance, previous_warehouse, items_data, user)
+            elif warehouse_will_change and instance.status == 'received':
+                current_items_data = [
+                    {
+                        'product': item.product,
+                        'quantity': self._received_quantity_for_item(item),
+                    }
+                    for item in instance.items.select_related('product')
+                ]
+                self._sync_received_purchase_stock_delta(instance, previous_warehouse, current_items_data, user)
+            elif items_data is not None:
+                instance.items.all().delete()
+                for item_data in items_data:
+                    package = item_data.pop('package', None)
+                    package_quantity = item_data.pop('package_quantity', None)
+                    if item_data.get('price') is None:
+                        item_data['price'] = package.purchase_price / package.units_count if package else item_data['product'].purchase_price
+                    purchase_item = PurchaseItem.objects.create(purchase=instance, **item_data)
+                    if package:
+                        PurchaseItemPackage.objects.create(
+                            purchase_item=purchase_item,
+                            package=package,
+                            package_quantity=package_quantity,
+                        )
+                instance.calculate_total()
 
         return instance
 

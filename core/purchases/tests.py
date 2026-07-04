@@ -534,7 +534,7 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.assertEqual(supplier_return.items.count(), 1)
         self.assertEqual(supplier_return.items.first().quantity, Decimal('2.00'))
 
-    def test_manager_can_edit_received_purchase_with_safe_stock_rollback(self):
+    def test_manager_can_edit_received_purchase_quantity_by_stock_delta(self):
         self.purchase.status = 'confirmed'
         self.purchase.save(update_fields=['status'])
         self.client.force_authenticate(self.warehouse_worker)
@@ -569,9 +569,9 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.supplier.refresh_from_db()
         stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
 
-        self.assertEqual(self.purchase.status, 'arrived')
+        self.assertEqual(self.purchase.status, 'received')
         self.assertEqual(self.purchase.total_amount, Decimal('50.00'))
-        self.assertEqual(stock.quantity, Decimal('0.00'))
+        self.assertEqual(stock.quantity, Decimal('5.00'))
         self.assertEqual(self.supplier.balance, Decimal('50.00'))
         self.assertEqual(self.purchase.items.count(), 1)
         self.assertFalse(SupplierReturn.objects.filter(
@@ -580,6 +580,53 @@ class PurchaseInvoiceApiTests(APITestCase):
             status='draft',
             note__startswith='[auto_purchase_return]',
         ).exists())
+
+    def test_manager_can_reduce_received_purchase_without_full_rollback(self):
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        self.client.force_authenticate(self.warehouse_worker)
+        self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/receive/',
+            {'note': 'Accepted on warehouse'},
+            format='json'
+        )
+
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        stock.quantity = Decimal('1.00')
+        stock.save(update_fields=['quantity', 'updated_at'])
+
+        self.client.force_authenticate(self.manager)
+        response = self.client.patch(
+            f'/api/v1/purchases/{self.purchase.id}/',
+            {
+                'items': [
+                    {
+                        'product': self.product.id,
+                        'quantity': '2.00',
+                        'price': '10.00',
+                    }
+                ],
+            },
+            format='json'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.purchase.refresh_from_db()
+        stock.refresh_from_db()
+        item = self.purchase.items.get()
+
+        self.assertEqual(self.purchase.status, 'received')
+        self.assertEqual(self.purchase.total_amount, Decimal('20.00'))
+        self.assertEqual(item.accepted_quantity, Decimal('2.00'))
+        self.assertEqual(stock.quantity, Decimal('0.00'))
+        self.assertTrue(
+            StockMovement.objects.filter(
+                reference_type='purchase_receipt_adjustment',
+                reference_id=self.purchase.id,
+                movement_type='out',
+                quantity=Decimal('1.00'),
+            ).exists()
+        )
 
     def test_manager_can_edit_received_purchase_price_without_stock_rollback(self):
         self.purchase.status = 'confirmed'
@@ -629,6 +676,89 @@ class PurchaseInvoiceApiTests(APITestCase):
         self.supplier.refresh_from_db()
         self.assertEqual(self.supplier.balance, Decimal('36.00'))
 
+    def test_manager_can_replace_received_purchase_product_by_delta(self):
+        second_product = Product.objects.create(
+            name='Replacement Purchase Product',
+            sku='SKU-REPL',
+            unit='pcs',
+            company=self.company,
+            purchase_price=Decimal('15.00'),
+            created_by=self.manager,
+        )
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        self.client.force_authenticate(self.warehouse_worker)
+        self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/receive/',
+            {'note': 'Accepted on warehouse'},
+            format='json'
+        )
+
+        self.client.force_authenticate(self.manager)
+        response = self.client.patch(
+            f'/api/v1/purchases/{self.purchase.id}/',
+            {
+                'items': [
+                    {
+                        'product': second_product.id,
+                        'quantity': '3.00',
+                        'price': '15.00',
+                    }
+                ],
+            },
+            format='json'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.purchase.refresh_from_db()
+        old_stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        new_stock = Stock.objects.get(product=second_product, warehouse=self.warehouse)
+        item = self.purchase.items.get()
+
+        self.assertEqual(self.purchase.status, 'received')
+        self.assertEqual(item.product, second_product)
+        self.assertEqual(item.accepted_quantity, Decimal('3.00'))
+        self.assertEqual(old_stock.quantity, Decimal('0.00'))
+        self.assertEqual(new_stock.quantity, Decimal('3.00'))
+        self.assertEqual(self.purchase.total_amount, Decimal('45.00'))
+    def test_manager_can_move_received_purchase_to_another_warehouse_by_delta(self):
+        second_warehouse = Warehouse.objects.create(
+            name='Second Purchase Warehouse',
+            company=self.company,
+            created_by=self.manager,
+        )
+        self.purchase.status = 'confirmed'
+        self.purchase.save(update_fields=['status'])
+        self.client.force_authenticate(self.warehouse_worker)
+        self.client.post(
+            f'/api/v1/purchases/{self.purchase.id}/receive/',
+            {'note': 'Accepted on warehouse'},
+            format='json'
+        )
+
+        self.client.force_authenticate(self.manager)
+        response = self.client.patch(
+            f'/api/v1/purchases/{self.purchase.id}/',
+            {'warehouse': second_warehouse.id},
+            format='json'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.purchase.refresh_from_db()
+        old_stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        new_stock = Stock.objects.get(product=self.product, warehouse=second_warehouse)
+
+        self.assertEqual(self.purchase.status, 'received')
+        self.assertEqual(self.purchase.warehouse, second_warehouse)
+        self.assertEqual(old_stock.quantity, Decimal('0.00'))
+        self.assertEqual(new_stock.quantity, Decimal('3.00'))
+        self.assertEqual(
+            StockMovement.objects.filter(
+                reference_type='purchase_receipt_adjustment',
+                reference_id=self.purchase.id,
+            ).count(),
+            2,
+        )
     def test_edit_received_purchase_with_insufficient_free_stock_returns_400(self):
         self.purchase.status = 'confirmed'
         self.purchase.save(update_fields=['status'])
@@ -650,7 +780,7 @@ class PurchaseInvoiceApiTests(APITestCase):
                 'items': [
                     {
                         'product': self.product.id,
-                        'quantity': '5.00',
+                        'quantity': '1.00',
                         'price': '10.00',
                     }
                 ],
@@ -659,7 +789,7 @@ class PurchaseInvoiceApiTests(APITestCase):
         )
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn('detail', response.data)
+        self.assertIn('items', response.data)
 
     def test_manager_can_delete_received_purchase_with_safe_stock_rollback(self):
         self.purchase.status = 'confirmed'
