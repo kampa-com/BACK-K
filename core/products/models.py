@@ -107,6 +107,39 @@ class Product(models.Model):
     def __str__(self):
         return self.name
 
+    @classmethod
+    def find_by_barcode(cls, barcode, company=None):
+        """Resolve a scanned barcode to a product.
+
+        Matches an active product's own barcode first, then falls back to an
+        active package barcode. Returns a ``(product, package)`` tuple where
+        ``package`` is the matched :class:`ProductPackage` or ``None`` when the
+        product's own barcode matched. Returns ``(None, None)`` if nothing matches.
+        """
+        barcode = (barcode or '').strip()
+        if not barcode:
+            return None, None
+
+        products = cls.objects.filter(barcode=barcode, is_active=True)
+        if company is not None:
+            products = products.filter(company=company)
+        product = products.first()
+        if product is not None:
+            return product, None
+
+        packages = ProductPackage.objects.filter(
+            barcode=barcode,
+            is_active=True,
+            product__is_active=True,
+        ).select_related('product')
+        if company is not None:
+            packages = packages.filter(product__company=company)
+        package = packages.first()
+        if package is not None:
+            return package.product, package
+
+        return None, None
+
     @property
     def margin(self):
         """Calculate margin"""

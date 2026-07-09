@@ -137,6 +137,52 @@ class StockAdjustmentSerializer(serializers.Serializer):
         return attrs
 
 
+class StockScanSerializer(serializers.Serializer):
+    """Resolve a scanned barcode and apply a stock movement in one step.
+
+    ``quantity`` is expressed in the scanned unit: base units when the product's
+    own barcode matched, or number of packages when a package barcode matched
+    (it is converted to base units via the package ``units_count``).
+    """
+
+    OPERATION_CHOICES = (
+        ('out', 'Расход'),
+        ('in', 'Приход'),
+    )
+
+    barcode = serializers.CharField()
+    warehouse = serializers.IntegerField()
+    quantity = serializers.DecimalField(max_digits=12, decimal_places=2)
+    operation = serializers.ChoiceField(choices=OPERATION_CHOICES, default='out')
+    note = serializers.CharField(required=False, allow_blank=True)
+
+    def validate_quantity(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Количество должно быть больше нуля.')
+        return value
+
+    def validate(self, attrs):
+        from products.models import Product
+
+        product, package = Product.find_by_barcode(attrs['barcode'])
+        if product is None:
+            raise serializers.ValidationError(
+                {'barcode': 'Товар с таким штрих-кодом не найден.'}
+            )
+
+        try:
+            warehouse = Warehouse.objects.get(id=attrs['warehouse'])
+        except Warehouse.DoesNotExist as exc:
+            raise serializers.ValidationError({'warehouse': 'Склад не найден.'}) from exc
+
+        attrs['product'] = product
+        attrs['package'] = package
+        attrs['warehouse_obj'] = warehouse
+        # Convert the scanned quantity to base stock units.
+        attrs['base_quantity'] = attrs['quantity'] * package.units_count if package else attrs['quantity']
+        return attrs
+
+
 class StockBulkAdjustmentSerializer(serializers.Serializer):
     """Serializer for creating or adjusting stock by product and warehouse."""
 

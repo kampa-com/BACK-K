@@ -22,6 +22,7 @@ from .serializers import (
     StockMovementSerializer,
     StockAdjustmentSerializer,
     StockBulkAdjustmentSerializer,
+    StockScanSerializer,
 )
 from accounts.permissions import IsManager, IsManagerOrLogisticsReadOnly, IsManagerWarehouseAgentReadOnly
 from utils.helpers import get_date_range
@@ -185,6 +186,8 @@ class StockViewSet(viewsets.ModelViewSet):
             return StockBulkAdjustmentSerializer
         if self.action == 'adjust':
             return StockAdjustmentSerializer
+        if self.action == 'scan':
+            return StockScanSerializer
         return StockSerializer
 
     def get_queryset(self):
@@ -311,6 +314,77 @@ class StockViewSet(viewsets.ModelViewSet):
         response_serializer = StockSerializer(stock, context=self.get_serializer_context())
         return Response({
             'detail': 'Остаток скорректирован.',
+            'stock': response_serializer.data,
+        })
+
+    @action(detail=False, methods=['post'])
+    def scan(self, request):
+        """Apply an in/out stock movement from a scanned barcode.
+
+        Resolves the barcode to a product (or package), then writes the quantity
+        off the given warehouse ('out', the default) or adds it ('in'). This is
+        the write step of the scanner flow; use ``/products/by-barcode/`` to look
+        the product up first.
+        """
+        serializer = self.get_serializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        product = data['product']
+        package = data['package']
+        warehouse = data['warehouse_obj']
+        base_quantity = data['base_quantity']
+        operation = data['operation']
+        note = data.get('note', '')
+
+        with transaction.atomic():
+            stock, _ = Stock.objects.select_for_update().get_or_create(
+                product=product,
+                warehouse=warehouse,
+            )
+
+            if operation == 'out':
+                if stock.available < base_quantity:
+                    return Response(
+                        {
+                            'detail': (
+                                f'Недостаточно остатка для списания товара "{product.name}". '
+                                f'Доступно: {decimal_str(stock.available)}, требуется: {decimal_str(base_quantity)}.'
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                stock.quantity -= base_quantity
+                movement_type = 'out'
+            else:
+                stock.quantity += base_quantity
+                movement_type = 'in'
+
+            stock.save(update_fields=['quantity', 'updated_at'])
+
+            scan_note = f'Сканирование штрих-кода {data["barcode"]}.'
+            if package:
+                scan_note = f'{scan_note} Упаковка "{package.name}" x{decimal_str(data["quantity"])}.'
+            if note:
+                scan_note = f'{scan_note} {note}'
+
+            StockMovement.objects.create(
+                product=product,
+                warehouse=warehouse,
+                movement_type=movement_type,
+                quantity=base_quantity,
+                reference_type='barcode_scan',
+                reference_id=stock.id,
+                note=scan_note,
+                created_by=request.user,
+            )
+
+        response_serializer = StockSerializer(stock, context=self.get_serializer_context())
+        return Response({
+            'detail': 'Остаток обновлён по штрих-коду.',
+            'operation': operation,
+            'scanned_quantity': decimal_str(data['quantity']),
+            'base_quantity': decimal_str(base_quantity),
             'stock': response_serializer.data,
         })
 

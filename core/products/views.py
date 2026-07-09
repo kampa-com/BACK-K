@@ -219,23 +219,56 @@ class ProductViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='by-barcode')
     def by_barcode(self, request):
-        """Find a product by exact barcode for scanner-based retail sales."""
+        """Find a product by scanned barcode (product or package) for scanner flows.
+
+        The barcode may belong to the product itself or to one of its packages.
+        Returns the product with its per-warehouse stock so the operator can pick
+        where to write the quantity off. Pass ``warehouse`` to narrow the stock
+        breakdown to a single warehouse.
+        """
         barcode = (request.query_params.get('barcode') or '').strip()
         if not barcode:
             return Response(
-                {'barcode': ['РЈРєР°Р¶РёС‚Рµ С€С‚СЂРёС…-РєРѕРґ.']},
+                {'barcode': ['Укажите штрих-код.']},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        product = self.get_queryset().filter(barcode=barcode, is_active=True).first()
+        product, package = Product.find_by_barcode(barcode)
         if not product:
             return Response(
-                {'detail': 'РўРѕРІР°СЂ СЃ С‚Р°РєРёРј С€С‚СЂРёС…-РєРѕРґРѕРј РЅРµ РЅР°Р№РґРµРЅ.'},
+                {'detail': 'Товар с таким штрих-кодом не найден.'},
                 status=status.HTTP_404_NOT_FOUND,
             )
 
         serializer = ProductDetailSerializer(product, context=self.get_serializer_context())
         data = dict(serializer.data)
-        total_stock = product.stocks.aggregate(total=Sum('quantity'))['total'] or 0
-        data['total_stock'] = total_stock
+
+        stocks = product.stocks.select_related('warehouse')
+        warehouse_id = request.query_params.get('warehouse')
+        if warehouse_id:
+            stocks = stocks.filter(warehouse_id=warehouse_id)
+
+        data['matched'] = 'package' if package else 'product'
+        data['matched_barcode'] = barcode
+        data['matched_package'] = (
+            {
+                'id': package.id,
+                'name': package.name,
+                'barcode': package.barcode,
+                'units_count': package.units_count,
+            }
+            if package
+            else None
+        )
+        data['total_stock'] = product.stocks.aggregate(total=Sum('quantity'))['total'] or 0
+        data['stock_by_warehouse'] = [
+            {
+                'warehouse': stock.warehouse_id,
+                'warehouse_name': stock.warehouse.name,
+                'quantity': stock.quantity,
+                'reserved': stock.reserved,
+                'available': stock.available,
+            }
+            for stock in stocks
+        ]
         return Response(data)
