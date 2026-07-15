@@ -154,6 +154,17 @@ class Sale(models.Model):
         related_name='created_sales',
         verbose_name='РЎРѕР·РґР°С‚РµР»СЊ'
     )
+    # Кто пробил чек. Заполняется автоматически, когда продажу создаёт кассир,
+    # и остаётся пустым у оптовых продаж агентов и менеджеров.
+    # PROTECT: кассира с продажами нельзя удалить — иначе выручка потеряет автора.
+    cashier = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='cashier_sales',
+        verbose_name='Кассир'
+    )
 
     class Meta:
         verbose_name = 'РџСЂРѕРґР°Р¶Р°'
@@ -343,6 +354,68 @@ class Sale(models.Model):
                 'payment_marked_at', 'payment_marked_amount', 'payment_marked_by',
                 'payment_reviewed_at', 'payment_reviewed_by',
                 'payment_rejection_note', 'updated_at',
+            ])
+
+    def settle_cash_sale(self, user):
+        """Закрыть розничный чек кассы: списать склад и пометить оплаченным.
+
+        В отличие от оптовой продажи с её конвейером доставки, чек за прилавком
+        завершается сразу — покупатель забрал товар и заплатил. Поэтому склад
+        списывается в момент пробития, а не при отдельной смене статуса.
+        """
+        from sales.stock import validate_stock_availability
+        from warehouses.models import Stock, StockMovement
+
+        if self.status in self.FINAL_STATUSES:
+            raise ValidationError('Чек уже закрыт.')
+        if self.is_stock_written_off:
+            raise ValidationError('Склад по этому чеку уже списан.')
+
+        items = list(self.items.select_related('product'))
+        if not items:
+            raise ValidationError('Чек пустой — нельзя пробить продажу без товаров.')
+
+        validate_stock_availability(
+            self.warehouse,
+            [{'product': item.product, 'quantity': item.quantity} for item in items],
+        )
+
+        required_by_product = {}
+        for item in items:
+            required_by_product[item.product_id] = (
+                required_by_product.get(item.product_id, 0) + item.quantity
+            )
+
+        with transaction.atomic():
+            for product_id, required_quantity in required_by_product.items():
+                stock, _ = Stock.objects.select_for_update().get_or_create(
+                    product_id=product_id,
+                    warehouse=self.warehouse,
+                )
+                if stock.quantity < required_quantity:
+                    raise ValidationError('Недостаточно товара на складе для чека.')
+                stock.quantity -= required_quantity
+                stock.save(update_fields=['quantity', 'updated_at'])
+                StockMovement.objects.create(
+                    product_id=product_id,
+                    warehouse=self.warehouse,
+                    movement_type='out',
+                    quantity=required_quantity,
+                    reference_type='cashier_sale',
+                    reference_id=self.id,
+                    note=f'Чек кассы {self.number}',
+                    created_by=user,
+                )
+
+            self.status = 'completed'
+            self.paid_amount = self.total_amount
+            self.delivery_status = 'delivered'
+            self.delivered_at = timezone.now()
+            self.unloaded_at = timezone.now()
+            self.unloaded_by = user
+            self.save(update_fields=[
+                'status', 'paid_amount', 'delivery_status', 'delivered_at',
+                'unloaded_at', 'unloaded_by', 'updated_at',
             ])
 
     def cancel(self, user):

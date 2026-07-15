@@ -342,3 +342,84 @@ class ProductDetailSerializer(ProductSerializer):
 
         total = obj.stocks.aggregate(total=Sum('quantity'))['total']
         return total or 0
+
+
+class BarcodeReceiveSerializer(serializers.Serializer):
+    """Receive goods by a scanned barcode, creating the product card if needed.
+
+    The operator only enters the quantity when the barcode is already in the
+    catalog. For a brand new barcode the name comes from the external databases
+    (see :mod:`products.barcode_lookup`) and only the prices have to be filled in.
+    """
+
+    barcode = serializers.CharField(max_length=100)
+    warehouse = serializers.IntegerField()
+    quantity = serializers.DecimalField(max_digits=12, decimal_places=2)
+
+    # Used only when the product is created for the first time.
+    name = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    purchase_price = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=False, allow_null=True
+    )
+    selling_price = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=False, allow_null=True
+    )
+    category = serializers.IntegerField(required=False, allow_null=True)
+    unit = serializers.ChoiceField(choices=Product.UNIT_CHOICES, required=False, default='pcs')
+    note = serializers.CharField(required=False, allow_blank=True)
+
+    def validate_quantity(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Количество должно быть больше нуля.')
+        return value
+
+    def validate_barcode(self, value):
+        barcode = (value or '').strip()
+        if not barcode:
+            raise serializers.ValidationError('Укажите штрих-код.')
+        return barcode
+
+    def validate(self, attrs):
+        from warehouses.models import Warehouse
+
+        from .barcode_lookup import lookup_with_cache
+
+        try:
+            warehouse = Warehouse.objects.get(id=attrs['warehouse'])
+        except Warehouse.DoesNotExist as exc:
+            raise serializers.ValidationError({'warehouse': 'Склад не найден.'}) from exc
+        attrs['warehouse_obj'] = warehouse
+
+        product, package = Product.find_by_barcode(attrs['barcode'])
+        attrs['product'] = product
+        attrs['package'] = package
+
+        # Known barcode: nothing to create, the quantity is enough.
+        if product is not None:
+            return attrs
+
+        # New barcode: the name may come from the external databases, prices may not.
+        name = (attrs.get('name') or '').strip()
+        if not name:
+            info, _ = lookup_with_cache(attrs['barcode'])
+            name = info.name if info else ''
+        if not name:
+            raise serializers.ValidationError(
+                {'name': 'Товар не найден во внешних базах — укажите название.'}
+            )
+        attrs['name'] = name
+
+        if attrs.get('purchase_price') is None or attrs.get('selling_price') is None:
+            raise serializers.ValidationError(
+                {'purchase_price': 'Новый товар — укажите цену закупки и цену продажи.'}
+            )
+        if attrs['purchase_price'] < 0 or attrs['selling_price'] < 0:
+            raise serializers.ValidationError({'purchase_price': 'Цена не может быть отрицательной.'})
+
+        if attrs.get('category'):
+            category = Category.objects.filter(id=attrs['category']).first()
+            if category is None:
+                raise serializers.ValidationError({'category': 'Категория не найдена.'})
+            attrs['category_obj'] = category
+
+        return attrs

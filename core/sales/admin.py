@@ -22,8 +22,8 @@ class SaleExpenseInline(admin.TabularInline):
 
 @admin.register(Sale)
 class SaleAdmin(admin.ModelAdmin):
-    list_display = ('number', 'date', 'customer', 'delivery_responsible_type', 'assigned_agent', 'warehouse', 'price_type', 'payment_type', 'total_amount', 'status', 'delivery_status', 'created_at')
-    list_filter = ('status', 'delivery_status', 'delivery_responsible_type', 'assigned_agent', 'price_type', 'payment_type', 'date', 'created_at')
+    list_display = ('number', 'date', 'customer', 'delivery_responsible_type', 'assigned_agent', 'cashier', 'warehouse', 'price_type', 'payment_type', 'total_amount', 'status', 'delivery_status', 'created_at')
+    list_filter = ('status', 'delivery_status', 'delivery_responsible_type', 'assigned_agent', 'cashier', 'price_type', 'payment_type', 'date', 'created_at')
     search_fields = ('number', 'customer__name', 'assigned_agent__first_name', 'assigned_agent__last_name')
     inlines = [SaleItemInline, SaleExpenseInline]
     readonly_fields = ('total_amount', 'created_at', 'updated_at', 'created_by')

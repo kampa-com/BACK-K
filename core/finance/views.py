@@ -4,7 +4,7 @@ from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from django.db.models import Q
 
-from accounts.permissions import IsAccountant, IsAccountantOrAgentReadOnly
+from accounts.permissions import IsAccountant, IsAccountantOrAgentReadOnly, IsNotCashier
 from finance.filters import (
     CashboxFilter,
     EmployeeSalaryFilter,
@@ -53,7 +53,8 @@ class CashboxViewSet(viewsets.ModelViewSet):
 class PaymentViewSet(viewsets.ModelViewSet):
     """ViewSet for payments."""
     queryset = Payment.objects.all()
-    permission_classes = [IsAuthenticated]
+    # Деньги магазина — не дело кассира.
+    permission_classes = [IsAuthenticated, IsNotCashier]
     pagination_class = StandardResultsSetPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_class = PaymentFilter
@@ -119,7 +120,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
 class ManualExpenseViewSet(viewsets.ModelViewSet):
     """ViewSet for standalone manual expenses like lunch and office costs."""
     queryset = Payment.objects.all()
-    permission_classes = [IsAuthenticated]
+    # Расходы магазина — не дело кассира.
+    permission_classes = [IsAuthenticated, IsNotCashier]
     pagination_class = StandardResultsSetPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_class = PaymentFilter

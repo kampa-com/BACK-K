@@ -27,11 +27,12 @@ from sales.serializers import (
     SaleStatusSerializer,
     validate_sale_stock_availability,
 )
-from accounts.permissions import IsLogisticsStaff, IsManagerOrAgent
+from accounts.permissions import IsLogisticsStaff, IsManagerOrAgent, IsSalesStaff
 
 
 MANAGER_ROLES = {'super_admin', 'company_admin', 'manager'}
-SALE_CREATE_ROLES = MANAGER_ROLES | {'agent'}
+# Кассир пробивает чеки, поэтому продажи он создаёт наравне с агентом.
+SALE_CREATE_ROLES = MANAGER_ROLES | {'agent', 'cashier'}
 WAREHOUSE_ROLES = {'super_admin', 'company_admin', 'manager', 'warehouse_worker'}
 DELIVERY_ROLES = {'agent'}
 
@@ -50,11 +51,12 @@ class SaleViewSet(viewsets.ModelViewSet):
     cancel: Cancel sale
     """
     queryset = Sale.objects.all()
-    permission_classes = [IsAuthenticated, IsLogisticsStaff]
+    # Кассир продаёт, поэтому продажи ему нужны — но закупки (IsLogisticsStaff) нет.
+    permission_classes = [IsAuthenticated, IsSalesStaff]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = [
         'company', 'customer', 'warehouse', 'sale_type', 'delivery_responsible_type',
-        'assigned_agent', 'status', 'delivery_status', 'on_credit'
+        'assigned_agent', 'cashier', 'status', 'delivery_status', 'on_credit'
     ]
     search_fields = [
         'number', 'customer__name', 'customer__phone', 'retail_customer_name',
@@ -73,7 +75,7 @@ class SaleViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = Sale.objects.select_related(
-            'customer', 'warehouse', 'company', 'created_by',
+            'customer', 'warehouse', 'company', 'created_by', 'cashier',
             'assigned_agent', 'assigned_driver', 'delivery_confirmed_by'
         ).prefetch_related('items__product', 'items__package_selection__package')
         if self.request.user.role == 'agent':
@@ -81,6 +83,9 @@ class SaleViewSet(viewsets.ModelViewSet):
                 Q(created_by=self.request.user) |
                 Q(delivery_responsible_type='agent', assigned_agent=self.request.user)
             ).distinct()
+        # Кассир работает со своей кассой: чужие чеки и оптовые сделки его не касаются.
+        if self.request.user.is_cashier:
+            return queryset.filter(cashier=self.request.user)
         queryset = queryset.exclude(
             created_by__role='agent',
             status='draft',
@@ -162,11 +167,6 @@ class SaleViewSet(viewsets.ModelViewSet):
             and not sale.is_stock_written_off
         )
 
-    def create(self, request, *args, **kwargs):
-        if request.user.role not in SALE_CREATE_ROLES:
-            return Response({'detail': 'Создавать продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
-        return super().create(request, *args, **kwargs)
-
     def update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
             return Response({'detail': 'Изменять продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
@@ -179,7 +179,10 @@ class SaleViewSet(viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         if request.user.role not in SALE_CREATE_ROLES:
-            return Response({'detail': 'РЎРѕР·РґР°РІР°С‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response(
+                {'detail': 'Создавать продажи могут менеджер, агент и кассир.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             return super().create(request, *args, **kwargs)
         except InsufficientStockError as exc:

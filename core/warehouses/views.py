@@ -24,7 +24,12 @@ from .serializers import (
     StockBulkAdjustmentSerializer,
     StockScanSerializer,
 )
-from accounts.permissions import IsManager, IsManagerOrLogisticsReadOnly, IsManagerWarehouseAgentReadOnly
+from accounts.permissions import (
+    IsManager,
+    IsManagerOrLogisticsReadOnly,
+    IsManagerWarehouseAgentReadOnly,
+    IsNotCashier,
+)
 from utils.helpers import get_date_range
 
 
@@ -432,7 +437,8 @@ class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class WarehouseWorkerDashboardView(APIView):
-    permission_classes = [IsAuthenticated]
+    # Рабочее место кладовщика — кассиру там делать нечего.
+    permission_classes = [IsAuthenticated, IsNotCashier]
 
     def get(self, request):
         start_date, end_date = parse_warehouse_dates(request)
@@ -552,7 +558,8 @@ class WarehouseWorkerDashboardView(APIView):
 
 
 class WarehouseWorkerReceiptsView(APIView):
-    permission_classes = [IsAuthenticated]
+    # Приёмка склада — кассиру там делать нечего.
+    permission_classes = [IsAuthenticated, IsNotCashier]
 
     def get(self, request):
         start_date, end_date = parse_warehouse_dates(request)

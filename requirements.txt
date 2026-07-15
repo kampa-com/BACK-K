@@ -4,6 +4,9 @@ djangorestframework>=3.14
 python-decouple>=3.8
 gunicorn>=21.2
 
+# Static files (админка и DRF отдаются gunicorn'ом, без зависимости от nginx)
+whitenoise>=6.6
+
 # Authentication
 djangorestframework-simplejwt>=5.3
 djoser>=2.2
@@ -22,6 +25,9 @@ drf-yasg>=1.21
 
 # Image handling
 Pillow>=10.0
+
+# External barcode databases (EAN-Search, ean13.info, barcode-list.ru)
+requests>=2.31
 
 # Date and Time
 python-dateutil>=2.8

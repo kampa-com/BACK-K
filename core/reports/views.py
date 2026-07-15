@@ -11,6 +11,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.permissions import IsNotCashier
 from counterparties.models import Customer, DebtEntry, Supplier
 from finance.models import Cashbox, EmployeeSalary, Payment
 from products.models import Product
@@ -307,7 +308,7 @@ def low_stock_count():
 
 class DashboardView(APIView):
     """Role-aware dashboard endpoint for frontend widgets."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsNotCashier]
 
     def get(self, request):
         role = request.user.role
@@ -520,7 +521,7 @@ class DashboardView(APIView):
 
 
 class DashboardReportView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsNotCashier]
 
     def get(self, request):
         start_date, end_date = parse_report_dates(request)
@@ -641,7 +642,7 @@ class DashboardReportView(APIView):
 
 
 class SalesReportView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsNotCashier]
 
     def get(self, request):
         start_date, end_date = parse_report_dates(request)
@@ -716,7 +717,7 @@ class SalesReportView(APIView):
 
 
 class PurchasesReportView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsNotCashier]
 
     def get(self, request):
         start_date, end_date = parse_report_dates(request)
@@ -790,7 +791,7 @@ class PurchasesReportView(APIView):
 
 
 class StockReportView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsNotCashier]
 
     def get(self, request):
         as_of_date = request.query_params.get('date')
@@ -872,7 +873,7 @@ class StockReportView(APIView):
 
 
 class ProfitReportView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsNotCashier]
 
     def get(self, request):
         start_date, end_date = parse_report_dates(request)
@@ -928,7 +929,7 @@ class ProfitReportView(APIView):
 
 
 class DebtsReportView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsNotCashier]
 
     def get(self, request):
         receivables_qs = Customer.objects.filter(balance__gt=0).select_related('agent').prefetch_related('agents').order_by('name')

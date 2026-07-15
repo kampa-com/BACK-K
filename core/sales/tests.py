@@ -1626,3 +1626,161 @@ class SaleListSearchTests(APITestCase):
         returned_ids = {row['id'] for row in rows}
         self.assertEqual(returned_ids, {self.sale.id, Sale.objects.get(number='S-SEARCH-002').id})
 
+
+
+class CashierSaleApiTests(APITestCase):
+    """Чек, пробитый кассиром, привязывается к нему, и чужие чеки он не видит."""
+
+    def setUp(self):
+        self.manager = User.objects.create_user(
+            email='manager-cashier@example.com',
+            password='testpass123',
+            first_name='Shop',
+            last_name='Manager',
+            role='manager',
+        )
+        self.cashier = User.objects.create_user(
+            email='cashier@example.com',
+            password='testpass123',
+            first_name='Kassa',
+            last_name='Cashier',
+            role='cashier',
+        )
+        self.other_cashier = User.objects.create_user(
+            email='cashier2@example.com',
+            password='testpass123',
+            first_name='Other',
+            last_name='Cashier',
+            role='cashier',
+        )
+        self.company = Company.objects.create(
+            name='Kampa Cash',
+            legal_name='Kampa LLC',
+            inn='123456789',
+            address='Bishkek',
+            phone='+996555000000',
+            created_by=self.manager,
+        )
+        self.warehouse = Warehouse.objects.create(
+            name='Shop Warehouse',
+            company=self.company,
+            created_by=self.manager,
+        )
+        self.product = Product.objects.create(
+            name='Cola',
+            sku='SKU-COLA',
+            unit='pcs',
+            company=self.company,
+            selling_price=Decimal('50.00'),
+            created_by=self.manager,
+        )
+        Stock.objects.create(
+            product=self.product,
+            warehouse=self.warehouse,
+            quantity=Decimal('100.00'),
+        )
+
+    def _sale_payload(self):
+        return {
+            'date': str(date(2026, 7, 14)),
+            'warehouse': self.warehouse.id,
+            'sale_type': 'retail',
+            'payment_type': 'cash',
+            'retail_customer_name': 'Покупатель',
+            'items': [
+                {'product': self.product.id, 'quantity': '2.00', 'price': '50.00'},
+            ],
+        }
+
+    def test_sale_created_by_cashier_is_bound_to_him(self):
+        self.client.force_authenticate(self.cashier)
+
+        response = self.client.post('/api/v1/sales/', self._sale_payload(), format='json')
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['cashier'], self.cashier.id)
+        self.assertEqual(response.data['cashier_name'], self.cashier.get_full_name())
+        self.assertEqual(Sale.objects.get(id=response.data['id']).cashier, self.cashier)
+
+    def test_cashier_sale_is_completed_paid_and_writes_off_stock(self):
+        """Чек кассы завершается сразу: оплачен и списывает остаток."""
+        self.client.force_authenticate(self.cashier)
+
+        response = self.client.post('/api/v1/sales/', self._sale_payload(), format='json')
+
+        self.assertEqual(response.status_code, 201, response.data)
+        sale = Sale.objects.get(id=response.data['id'])
+        self.assertEqual(sale.status, 'completed')
+        self.assertEqual(sale.paid_amount, Decimal('100.00'))
+        self.assertEqual(sale.total_amount, Decimal('100.00'))
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        self.assertEqual(stock.quantity, Decimal('98.00'))
+
+    def test_cashier_sale_allows_anonymous_customer(self):
+        """У прилавка покупатель анонимный — имя не обязательно."""
+        self.client.force_authenticate(self.cashier)
+        payload = {**self._sale_payload(), 'retail_customer_name': ''}
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(Sale.objects.get(id=response.data['id']).retail_customer_name, 'Розничный покупатель')
+
+    def test_cashier_sale_rejected_when_stock_is_insufficient(self):
+        """Нет остатка — чек не проходит, склад не уходит в минус."""
+        Stock.objects.filter(product=self.product, warehouse=self.warehouse).update(
+            quantity=Decimal('1.00')
+        )
+        self.client.force_authenticate(self.cashier)
+
+        response = self.client.post('/api/v1/sales/', self._sale_payload(), format='json')
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(Sale.objects.filter(cashier=self.cashier).count(), 0)
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        self.assertEqual(stock.quantity, Decimal('1.00'))
+
+    def test_sale_created_by_manager_has_no_cashier(self):
+        self.client.force_authenticate(self.manager)
+
+        response = self.client.post('/api/v1/sales/', self._sale_payload(), format='json')
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNone(response.data['cashier'])
+
+    def test_cashier_cannot_assign_another_cashier(self):
+        """Поле read-only: подделать автора чека через API нельзя."""
+        self.client.force_authenticate(self.cashier)
+        payload = {**self._sale_payload(), 'cashier': self.other_cashier.id}
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(Sale.objects.get(id=response.data['id']).cashier, self.cashier)
+
+    def test_cashier_sees_only_his_own_sales(self):
+        own = Sale.objects.create(
+            number='S-CASH-001',
+            date=date(2026, 7, 14),
+            company=self.company,
+            warehouse=self.warehouse,
+            sale_type='retail',
+            created_by=self.cashier,
+            cashier=self.cashier,
+        )
+        Sale.objects.create(
+            number='S-CASH-002',
+            date=date(2026, 7, 14),
+            company=self.company,
+            warehouse=self.warehouse,
+            sale_type='retail',
+            created_by=self.other_cashier,
+            cashier=self.other_cashier,
+        )
+        self.client.force_authenticate(self.cashier)
+
+        response = self.client.get('/api/v1/sales/')
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.data['results'] if isinstance(response.data, dict) and 'results' in response.data else response.data
+        self.assertEqual([row['id'] for row in rows], [own.id])

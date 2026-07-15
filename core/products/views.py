@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import DecimalField, Q, Sum, Value
 from django.db.models.functions import Coalesce
 from django_filters.rest_framework import DjangoFilterBackend
@@ -6,12 +7,19 @@ from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from accounts.permissions import IsManager, IsManagerOrLogisticsReadOnly
+from accounts.permissions import (
+    IsManager,
+    IsManagerOrCashierReadOnly,
+    IsManagerOrLogisticsReadOnly,
+)
 from companies.utils import get_default_company
 from utils.api import apply_ordering, apply_search, paginate_response
+from warehouses.models import Stock, StockMovement
 
+from .barcode_lookup import lookup_with_cache
 from .models import Category, Product
 from .serializers import (
+    BarcodeReceiveSerializer,
     CategoryListSerializer,
     CategorySerializer,
     ProductDetailSerializer,
@@ -37,7 +45,8 @@ class CategoryViewSet(viewsets.ModelViewSet):
     """
 
     queryset = Category.objects.all()
-    permission_classes = [IsAuthenticated, IsManager]
+    # Категории кассиру нужны для поиска товара — но менять их он не может.
+    permission_classes = [IsAuthenticated, IsManagerOrCashierReadOnly]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['company', 'parent', 'is_active']
     search_fields = ['name', 'description']
@@ -235,8 +244,18 @@ class ProductViewSet(viewsets.ModelViewSet):
 
         product, package = Product.find_by_barcode(barcode)
         if not product:
+            # Not in the catalog — ask the external barcode databases for the name so
+            # the operator can create the card without typing it. The 404 status and
+            # `detail` are kept intact: old clients keep working, new ones read `external`.
+            info, cached = lookup_with_cache(barcode)
             return Response(
-                {'detail': 'Товар с таким штрих-кодом не найден.'},
+                {
+                    'detail': 'Товар с таким штрих-кодом не найден.',
+                    'barcode': barcode,
+                    'external': (
+                        {**info.as_dict(), 'cached': cached} if info is not None else None
+                    ),
+                },
                 status=status.HTTP_404_NOT_FOUND,
             )
 
@@ -272,3 +291,88 @@ class ProductViewSet(viewsets.ModelViewSet):
             for stock in stocks
         ]
         return Response(data)
+
+    @action(detail=False, methods=['post'], url_path='barcode-receive')
+    def barcode_receive(self, request):
+        """Receive goods by a scanned barcode, creating the product card if needed.
+
+        Known barcode: only the quantity is required. Unknown barcode: the name is
+        pulled from the external databases (see :mod:`products.barcode_lookup`) and
+        the operator adds the prices. Both cases end with an ``in`` stock movement,
+        the same one ``/stocks/scan/`` writes.
+        """
+        serializer = BarcodeReceiveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        product = data['product']
+        package = data['package']
+        warehouse = data['warehouse_obj']
+        created = product is None
+
+        with transaction.atomic():
+            if created:
+                product = Product.objects.create(
+                    name=data['name'],
+                    sku=self._sku_from_barcode(data['barcode']),
+                    barcode=data['barcode'],
+                    category=data.get('category_obj'),
+                    company=get_default_company(),
+                    warehouse=warehouse,
+                    unit=data.get('unit', 'pcs'),
+                    purchase_price=data['purchase_price'],
+                    selling_price=data['selling_price'],
+                    created_by=request.user,
+                )
+
+            # A package barcode carries several base units.
+            base_quantity = data['quantity'] * package.units_count if package else data['quantity']
+
+            stock, _ = Stock.objects.select_for_update().get_or_create(
+                product=product,
+                warehouse=warehouse,
+            )
+            stock.quantity += base_quantity
+            stock.save(update_fields=['quantity', 'updated_at'])
+
+            note = f'Приёмка по штрих-коду {data["barcode"]}.'
+            if created:
+                note = f'{note} Товар заведён при сканировании.'
+            if package:
+                note = f'{note} Упаковка "{package.name}" x{data["quantity"]}.'
+            if data.get('note'):
+                note = f'{note} {data["note"]}'
+
+            StockMovement.objects.create(
+                product=product,
+                warehouse=warehouse,
+                movement_type='in',
+                quantity=base_quantity,
+                reference_type='barcode_scan',
+                reference_id=stock.id,
+                note=note,
+                created_by=request.user,
+            )
+
+        serializer = ProductDetailSerializer(product, context=self.get_serializer_context())
+        return Response(
+            {
+                'detail': 'Товар заведён и принят на склад.' if created else 'Товар принят на склад.',
+                'created': created,
+                'received_quantity': base_quantity,
+                'stock_quantity': stock.quantity,
+                'product': serializer.data,
+            },
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+    @staticmethod
+    def _sku_from_barcode(barcode):
+        """Build a free SKU out of the barcode: EAN-03010032, EAN-03010032-2, ..."""
+        base = f'EAN-{barcode[-8:]}'
+        sku = base
+        counter = 1
+        while Product.objects.filter(sku=sku).exists():
+            counter += 1
+            sku = f'{base}-{counter}'
+        return sku

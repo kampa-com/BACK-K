@@ -66,6 +66,9 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # При DEBUG=False Django сам статику не отдаёт: без whitenoise админка и DRF
+    # остаются без стилей везде, где перед gunicorn нет nginx.
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -152,6 +155,11 @@ STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 STATICFILES_DIRS = [BASE_DIR / 'static'] if (BASE_DIR / 'static').exists() else []
 
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
+}
+
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
@@ -216,8 +224,16 @@ SIMPLE_JWT = {
 # CORS settings
 CORS_ALLOWED_ORIGINS = config(
     'CORS_ALLOWED_ORIGINS',
-    default='http://localhost:3000,http://127.0.0.1:3000'
+    default='http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001'
 ).split(',')
+
+# In development the Vite dev server may pick any localhost port (3000/3001/5173...),
+# so allow any localhost origin instead of hardcoding each port.
+if DEBUG:
+    CORS_ALLOWED_ORIGIN_REGEXES = [
+        r'^http://localhost:\d+$',
+        r'^http://127\.0\.0\.1:\d+$',
+    ]
 
 CORS_ALLOW_CREDENTIALS = True
 
@@ -325,3 +341,12 @@ LOGGING = {
 # Create logs directory if it doesn't exist
 LOGS_DIR = BASE_DIR / 'logs'
 LOGS_DIR.mkdir(exist_ok=True)
+
+# External barcode databases (see products/barcode_lookup.py).
+# When a scanned barcode is not in the catalog, the product name is pulled from
+# EAN-Search / ean13.info / barcode-list.ru so the operator only enters the quantity.
+# EAN-Search is the only one with an official API and needs a token (free tier available):
+#   https://www.ean-search.org/ean-database-api.html
+# Without the token only the HTML providers work — they are best-effort.
+BARCODE_LOOKUP_ENABLED = config_bool('BARCODE_LOOKUP_ENABLED', True)
+EAN_SEARCH_TOKEN = config('EAN_SEARCH_TOKEN', default='').strip()

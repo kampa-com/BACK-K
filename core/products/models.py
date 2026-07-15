@@ -192,3 +192,27 @@ class ProductPackage(models.Model):
         if price_type == 'regional':
             return self.regional_price
         return self.selling_price
+
+
+class BarcodeCache(models.Model):
+    """Answers from external barcode databases (EAN-Search, ean13.info, barcode-list.ru).
+
+    Cached so that scanning the same barcode again does not hit the network and
+    keeps working without internet access.
+    """
+
+    barcode = models.CharField('Штрих-код', max_length=100, unique=True, db_index=True)
+    name = models.CharField('Название из базы', max_length=255)
+    brand = models.CharField('Производитель', max_length=120, blank=True)
+    category_hint = models.CharField('Категория из базы', max_length=120, blank=True)
+    source = models.CharField('Источник', max_length=50)
+    created_at = models.DateTimeField('Дата создания', auto_now_add=True)
+    updated_at = models.DateTimeField('Дата обновления', auto_now=True)
+
+    class Meta:
+        verbose_name = 'Штрих-код из внешней базы'
+        verbose_name_plural = 'Кеш штрих-кодов'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.barcode} — {self.name} ({self.source})'

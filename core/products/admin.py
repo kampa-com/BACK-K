@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Category, Product
+from .models import BarcodeCache, Category, Product
 
 
 @admin.register(Category)
@@ -17,3 +17,16 @@ class ProductAdmin(admin.ModelAdmin):
     list_filter = ('is_active', 'unit', 'category', 'warehouse')
     search_fields = ('name', 'sku', 'barcode')
     raw_id_fields = ('company', 'category', 'warehouse', 'created_by')
+
+
+@admin.register(BarcodeCache)
+class BarcodeCacheAdmin(admin.ModelAdmin):
+    """What the external barcode databases returned for a scanned code."""
+
+    list_display = ('barcode', 'name', 'brand', 'category_hint', 'source', 'created_at')
+    list_filter = ('source',)
+    search_fields = ('barcode', 'name')
+    readonly_fields = ('barcode', 'name', 'brand', 'category_hint', 'source')
+
+    def has_add_permission(self, request):
+        return False

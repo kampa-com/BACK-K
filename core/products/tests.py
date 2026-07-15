@@ -1,14 +1,16 @@
 from decimal import Decimal
+from unittest.mock import patch
 
 from rest_framework.test import APITestCase
 
 from accounts.models import User
 from companies.models import Company
 from counterparties.models import Supplier
-from products.models import Product, ProductPackage
+from products.barcode_lookup import BarcodeInfo
+from products.models import BarcodeCache, Product, ProductPackage
 from purchases.models import Purchase, PurchaseItem
 from sales.models import Sale, SaleItem
-from warehouses.models import Stock, Warehouse
+from warehouses.models import Stock, StockMovement, Warehouse
 
 
 class ProductPackageApiTests(APITestCase):
@@ -266,3 +268,170 @@ class ProductPackageApiTests(APITestCase):
         rows = response.data['results'] if isinstance(response.data, dict) else response.data
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['id'], active_product.id)
+
+
+class BarcodeLookupApiTests(APITestCase):
+    """Scanning flow: catalog -> local cache -> external barcode databases.
+
+    The external databases are patched out, so the tests never touch the network.
+    """
+
+    BARCODE = '5449000000996'
+
+    def setUp(self):
+        self.manager = User.objects.create_user(
+            email='barcode-manager@example.com',
+            password='testpass123',
+            first_name='Barcode',
+            last_name='Manager',
+            role='manager',
+        )
+        self.company = Company.objects.create(
+            name='Kampa Barcode',
+            legal_name='Kampa Barcode LLC',
+            inn='131313131',
+            address='Bishkek',
+            phone='+996555111111',
+            created_by=self.manager,
+        )
+        self.warehouse = Warehouse.objects.create(
+            name='Barcode Warehouse',
+            company=self.company,
+            created_by=self.manager,
+        )
+        self.client.force_authenticate(self.manager)
+
+    def _product(self, barcode=None):
+        return Product.objects.create(
+            name='Кока-Кола 0.33',
+            sku='DRK-1',
+            barcode=barcode or self.BARCODE,
+            company=self.company,
+            purchase_price=Decimal('45'),
+            selling_price=Decimal('65'),
+            created_by=self.manager,
+        )
+
+    def test_known_barcode_does_not_hit_external_databases(self):
+        self._product()
+
+        with patch('products.views.lookup_with_cache') as external:
+            response = self.client.get('/api/v1/products/by-barcode/', {'barcode': self.BARCODE})
+            external.assert_not_called()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['matched'], 'product')
+
+    @patch('products.barcode_lookup.lookup_external')
+    def test_unknown_barcode_returns_external_name_and_caches_it(self, external):
+        external.return_value = BarcodeInfo(
+            barcode=self.BARCODE,
+            name='Напиток Кока-Кола 0.33л',
+            source='ean13.info',
+        )
+
+        response = self.client.get('/api/v1/products/by-barcode/', {'barcode': self.BARCODE})
+
+        # The 404 contract is preserved, the external hint is extra.
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.data['external']['name'], 'Напиток Кока-Кола 0.33л')
+        self.assertEqual(response.data['external']['source'], 'ean13.info')
+        self.assertFalse(response.data['external']['cached'])
+        self.assertTrue(BarcodeCache.objects.filter(barcode=self.BARCODE).exists())
+
+        # The second scan is served from the cache — the network is hit only once.
+        again = self.client.get('/api/v1/products/by-barcode/', {'barcode': self.BARCODE})
+        self.assertTrue(again.data['external']['cached'])
+        self.assertEqual(external.call_count, 1)
+
+    @patch('products.barcode_lookup.lookup_external', return_value=None)
+    def test_external_outage_keeps_the_old_404(self, external):
+        response = self.client.get('/api/v1/products/by-barcode/', {'barcode': self.BARCODE})
+
+        self.assertEqual(response.status_code, 404)
+        self.assertIsNone(response.data['external'])
+        self.assertIn('detail', response.data)
+
+    def test_receiving_known_barcode_only_needs_quantity(self):
+        product = self._product()
+
+        response = self.client.post(
+            '/api/v1/products/barcode-receive/',
+            {'barcode': self.BARCODE, 'warehouse': self.warehouse.id, 'quantity': '12'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data['created'])
+
+        stock = Stock.objects.get(product=product, warehouse=self.warehouse)
+        self.assertEqual(stock.quantity, Decimal('12.00'))
+
+        movement = StockMovement.objects.get(product=product, reference_type='barcode_scan')
+        self.assertEqual(movement.movement_type, 'in')
+        self.assertEqual(movement.quantity, Decimal('12.00'))
+
+    @patch('products.barcode_lookup.lookup_external')
+    def test_receiving_new_barcode_creates_product_from_external_name(self, external):
+        external.return_value = BarcodeInfo(
+            barcode=self.BARCODE,
+            name='Напиток Кока-Кола 0.33л',
+            source='ean-search.org',
+        )
+
+        response = self.client.post(
+            '/api/v1/products/barcode-receive/',
+            {
+                'barcode': self.BARCODE,
+                'warehouse': self.warehouse.id,
+                'quantity': '6',
+                'purchase_price': '45',
+                'selling_price': '65',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.data['created'])
+
+        product = Product.objects.get(barcode=self.BARCODE)
+        self.assertEqual(product.name, 'Напиток Кока-Кола 0.33л')
+        self.assertEqual(product.sku, 'EAN-00000996')
+
+        stock = Stock.objects.get(product=product, warehouse=self.warehouse)
+        self.assertEqual(stock.quantity, Decimal('6.00'))
+
+    @patch('products.barcode_lookup.lookup_external', return_value=None)
+    def test_new_product_without_prices_is_rejected(self, external):
+        response = self.client.post(
+            '/api/v1/products/barcode-receive/',
+            {
+                'barcode': '1111111111111',
+                'warehouse': self.warehouse.id,
+                'quantity': '3',
+                'name': 'Товар вручную',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Product.objects.filter(barcode='1111111111111').count(), 0)
+
+    def test_package_barcode_receives_base_units(self):
+        product = self._product(barcode='0000000000001')
+        ProductPackage.objects.create(
+            product=product,
+            name='Коробка 12 шт',
+            barcode=self.BARCODE,
+            units_count=Decimal('12'),
+        )
+
+        response = self.client.post(
+            '/api/v1/products/barcode-receive/',
+            {'barcode': self.BARCODE, 'warehouse': self.warehouse.id, 'quantity': '2'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        stock = Stock.objects.get(product=product, warehouse=self.warehouse)
+        self.assertEqual(stock.quantity, Decimal('24.00'))  # 2 коробки x 12

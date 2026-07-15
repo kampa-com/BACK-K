@@ -104,7 +104,11 @@ class IsLogisticsStaff(permissions.BasePermission):
 
 
 class IsManagerOrLogisticsReadOnly(permissions.BasePermission):
-    """Managers can modify, logistics staff can read."""
+    """Managers can modify, logistics staff can read.
+
+    Cashier reads too: to sell goods he must look up products and warehouses,
+    but he must never change the catalog.
+    """
 
     logistics_roles = {
         'super_admin',
@@ -113,6 +117,7 @@ class IsManagerOrLogisticsReadOnly(permissions.BasePermission):
         'warehouse_worker',
         'driver',
         'agent',
+        'cashier',
     }
     manager_roles = {'super_admin', 'company_admin', 'manager'}
 
@@ -125,7 +130,7 @@ class IsManagerOrLogisticsReadOnly(permissions.BasePermission):
 
 
 class IsManagerWarehouseAgentReadOnly(permissions.BasePermission):
-    """Managers can modify, warehouse staff and agents can read."""
+    """Managers can modify, warehouse staff, agents and cashiers can read."""
 
     readable_roles = {
         'super_admin',
@@ -133,6 +138,7 @@ class IsManagerWarehouseAgentReadOnly(permissions.BasePermission):
         'manager',
         'warehouse_worker',
         'agent',
+        'cashier',
     }
     writable_roles = {
         'super_admin',
@@ -181,6 +187,84 @@ class IsAccountant(permissions.BasePermission):
             request.user.is_authenticated and
             request.user.role in ['super_admin', 'company_admin', 'accountant']
         )
+
+
+class IsCashier(permissions.BasePermission):
+    """Permission for cashier only"""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role == 'cashier'
+        )
+
+
+class IsNotCashier(permissions.BasePermission):
+    """Everything a cashier must not see: money, reports, other people's data.
+
+    Several endpoints (reports, payments, expenses) were open to any authenticated
+    user. Denying the cashier explicitly closes them for the new role without
+    changing what the existing roles are allowed to do.
+    """
+
+    def has_permission(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return False
+        return request.user.role != 'cashier'
+
+
+class IsSalesStaff(permissions.BasePermission):
+    """Who may work with sale documents — logistics staff plus the cashier.
+
+    Deliberately separate from IsLogisticsStaff: that one also guards purchases,
+    and a cashier has no business seeing what the shop pays its suppliers.
+    """
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role in [
+                'super_admin',
+                'company_admin',
+                'manager',
+                'warehouse_worker',
+                'driver',
+                'agent',
+                'cashier',
+            ]
+        )
+
+
+class IsManagerAgentOrCashier(permissions.BasePermission):
+    """Customers: a cashier serves them, so he needs to find and add them."""
+
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role in [
+                'super_admin',
+                'company_admin',
+                'manager',
+                'agent',
+                'cashier',
+            ]
+        )
+
+
+class IsManagerOrCashierReadOnly(permissions.BasePermission):
+    """Managers manage the catalog; a cashier only reads it."""
+
+    manager_roles = {'super_admin', 'company_admin', 'manager'}
+
+    def has_permission(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return False
+        if request.method in permissions.SAFE_METHODS:
+            return request.user.role in self.manager_roles | {'cashier'}
+        return request.user.role in self.manager_roles
 
 
 class IsCompanyMember(permissions.BasePermission):

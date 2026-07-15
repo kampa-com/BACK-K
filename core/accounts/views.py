@@ -18,13 +18,19 @@ from .serializers import (
     ChangePasswordSerializer,
     AdminSetPasswordSerializer,
 )
-from .permissions import IsSuperAdmin, IsCompanyAdmin
+from .permissions import IsSuperAdmin, IsCompanyAdmin, IsNotCashier
 
 
 class UserViewSet(viewsets.ModelViewSet):
     """ViewSet for User model"""
     queryset = User.objects.all()
     permission_classes = [IsAuthenticated]
+
+    def get_permissions(self):
+        """Список сотрудников кассиру не положен, но свой профиль он открывать должен."""
+        if self.action == 'list':
+            return [IsAuthenticated(), IsNotCashier()]
+        return super().get_permissions()
 
     def get_serializer_class(self):
         user = getattr(self.request, 'user', None)

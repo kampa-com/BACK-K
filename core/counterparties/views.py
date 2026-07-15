@@ -19,7 +19,7 @@ from counterparties.serializers import (
     SupplierListSerializer,
     SupplierSelectSerializer,
 )
-from accounts.permissions import IsManager, IsManagerOrAgent
+from accounts.permissions import IsManager, IsManagerAgentOrCashier, IsManagerOrAgent
 
 
 MANAGER_ROLES = {'super_admin', 'company_admin', 'manager'}
@@ -36,7 +36,8 @@ def get_visible_company_ids_for_user(user):
 class CustomerViewSet(viewsets.ModelViewSet):
     """ViewSet for customer model."""
     queryset = Customer.objects.all()
-    permission_classes = [IsAuthenticated, IsManagerOrAgent]
+    # Кассир обслуживает покупателей: ему нужно их находить и заводить.
+    permission_classes = [IsAuthenticated, IsManagerAgentOrCashier]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['company', 'agent', 'is_active']
     search_fields = ['name', 'legal_name', 'inn', 'phone', 'email', 'contact_person']

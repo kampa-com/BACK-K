@@ -42,6 +42,7 @@ class User(AbstractBaseUser, PermissionsMixin):
         ('warehouse_worker', 'Работник склада'),
         ('driver', 'Водитель'),
         ('agent', 'Агент'),
+        ('cashier', 'Кассир'),
         ('employee', 'Сотрудник'),
     ]
 
@@ -117,3 +118,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     def is_agent(self):
         """Check if user is agent"""
         return self.role == 'agent'
+
+    @property
+    def is_cashier(self):
+        """Check if user is cashier"""
+        return self.role == 'cashier'

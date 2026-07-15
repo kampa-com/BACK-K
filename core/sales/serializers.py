@@ -191,6 +191,7 @@ class SaleSerializer(serializers.ModelSerializer):
     payment_marked_by_name = serializers.CharField(source='payment_marked_by.get_full_name', read_only=True)
     payment_reviewed_by_name = serializers.CharField(source='payment_reviewed_by.get_full_name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
+    cashier_name = serializers.CharField(source='cashier.get_full_name', read_only=True)
     submitted_to_admin_at = serializers.DateTimeField(read_only=True)
     balance = serializers.ReadOnlyField()
     expenses_total = serializers.ReadOnlyField()
@@ -216,7 +217,8 @@ class SaleSerializer(serializers.ModelSerializer):
             'payment_rejection_note',
             'total_amount', 'paid_amount', 'balance', 'expenses_total',
             'net_amount', 'note',
-            'created_at', 'updated_at', 'submitted_to_admin_at', 'created_by', 'created_by_name', 'items'
+            'created_at', 'updated_at', 'submitted_to_admin_at', 'created_by', 'created_by_name',
+            'cashier', 'cashier_name', 'items'
         )
         read_only_fields = (
             'id', 'number', 'status', 'delivery_status', 'delivered_at',
@@ -226,7 +228,8 @@ class SaleSerializer(serializers.ModelSerializer):
             'payment_marked_at', 'payment_marked_amount', 'payment_marked_by',
             'payment_reviewed_at', 'payment_reviewed_by',
             'payment_rejection_note', 'total_amount', 'paid_amount',
-            'created_at', 'updated_at', 'submitted_to_admin_at', 'created_by', 'company'
+            'created_at', 'updated_at', 'submitted_to_admin_at', 'created_by', 'company',
+            'cashier'
         )
         extra_kwargs = {
             'customer': {'required': False, 'allow_null': True},
@@ -263,8 +266,15 @@ class SaleSerializer(serializers.ModelSerializer):
             attrs['on_credit'] = False
             attrs['delivery_responsible_type'] = 'pickup'
             attrs['assigned_agent'] = None
-            if not str(attrs.get('retail_customer_name', getattr(self.instance, 'retail_customer_name', '')) or '').strip():
-                raise serializers.ValidationError({'retail_customer_name': 'Для розничной продажи укажите имя клиента.'})
+            retail_name = str(
+                attrs.get('retail_customer_name', getattr(self.instance, 'retail_customer_name', '')) or ''
+            ).strip()
+            if not retail_name:
+                # У кассы покупатель анонимный — не заставляем кассира выдумывать имя.
+                if request and getattr(request.user, 'is_cashier', False):
+                    attrs['retail_customer_name'] = 'Розничный покупатель'
+                else:
+                    raise serializers.ValidationError({'retail_customer_name': 'Для розничной продажи укажите имя клиента.'})
             if 'assigned_driver' in attrs:
                 attrs['assigned_driver'] = None
         elif not customer and request and request.method != 'PATCH':
@@ -309,6 +319,10 @@ class SaleSerializer(serializers.ModelSerializer):
         items_data = validated_data.pop('items', [])
         user = self.context['request'].user
         validated_data['created_by'] = user
+        # Чек пробивает кассир — фиксируем его в продаже, чтобы выручку можно было
+        # свести по кассиру. Клиент это поле не передаёт, оно read-only.
+        if user.is_cashier:
+            validated_data['cashier'] = user
         validated_data.setdefault('company', get_default_company())
         customer = validated_data.get('customer')
         assigned_agent = validated_data.get('assigned_agent')
@@ -336,6 +350,11 @@ class SaleSerializer(serializers.ModelSerializer):
                     )
 
             sale.calculate_total()
+
+            # Чек кассира завершается сразу: списываем склад и помечаем оплаченным,
+            # чтобы остаток за прилавком отражал реальность, а не висел черновиком.
+            if sale.cashier_id:
+                sale.settle_cash_sale(user)
         return sale
 
     def update(self, instance, validated_data):
@@ -501,6 +520,7 @@ class SaleListSerializer(serializers.ModelSerializer):
     unloaded_by_name = serializers.CharField(source='unloaded_by.get_full_name', read_only=True)
     payment_marked_by_name = serializers.CharField(source='payment_marked_by.get_full_name', read_only=True)
     payment_reviewed_by_name = serializers.CharField(source='payment_reviewed_by.get_full_name', read_only=True)
+    cashier_name = serializers.CharField(source='cashier.get_full_name', read_only=True)
     submitted_to_admin_at = serializers.DateTimeField(read_only=True)
     balance = serializers.ReadOnlyField()
     expenses_total = serializers.ReadOnlyField()
@@ -518,7 +538,8 @@ class SaleListSerializer(serializers.ModelSerializer):
             'delivery_status_display', 'total_amount', 'paid_amount', 'balance',
             'expenses_total', 'net_amount', 'unloaded_at', 'unloaded_by_name',
             'payment_marked_at', 'payment_marked_amount', 'payment_marked_by_name',
-            'payment_reviewed_at', 'payment_reviewed_by_name', 'submitted_to_admin_at', 'items'
+            'payment_reviewed_at', 'payment_reviewed_by_name', 'submitted_to_admin_at',
+            'cashier', 'cashier_name', 'items'
         )
 
     def get_customer_name(self, obj):
