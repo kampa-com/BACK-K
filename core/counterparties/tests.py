@@ -12,6 +12,7 @@ from products.models import Product
 from purchases.models import Purchase, PurchaseItem
 from sales.models import Sale, SaleItem
 from warehouses.models import Warehouse
+from utils.testing import assign_company
 
 
 class CounterpartyDebtHistoryTests(APITestCase):
@@ -38,6 +39,8 @@ class CounterpartyDebtHistoryTests(APITestCase):
             phone='+996555000111',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.customer = Customer.objects.create(
             name='Debt Customer',
             company=self.company,

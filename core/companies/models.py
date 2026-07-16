@@ -71,3 +71,14 @@ class CompanyMember(models.Model):
 
     def __str__(self):
         return f'{self.user.get_full_name()} - {self.company.name} ({self.get_role_display()})'
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+
+        # Источник правды для изоляции данных — User.company, а членство обязано ему
+        # соответствовать: попал в компанию — значит в ней и работаешь. Иначе человек
+        # числился бы участником, но не видел ни одного документа компании.
+        # super_admin (владелец сервиса) не привязывается к арендатору.
+        if self.user.role != 'super_admin' and self.user.company_id != self.company_id:
+            self.user.company_id = self.company_id
+            self.user.save(update_fields=['company'])

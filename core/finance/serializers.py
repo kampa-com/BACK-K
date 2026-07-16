@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from companies.utils import get_default_company
+from companies.utils import get_request_company
 from finance.models import Cashbox, EmployeeSalary, Payment, FinanceTransaction
 
 
@@ -18,7 +18,7 @@ class CashboxSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user
-        validated_data.setdefault('company', get_default_company())
+        validated_data.setdefault('company', get_request_company(self.context.get('request')))
         return super().create(validated_data)
 
 
@@ -64,7 +64,7 @@ class PaymentSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user
-        validated_data.setdefault('company', get_default_company())
+        validated_data.setdefault('company', get_request_company(self.context.get('request')))
         return super().create(validated_data)
 
     def validate(self, attrs):
@@ -142,7 +142,7 @@ class ManualExpenseSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user
-        validated_data.setdefault('company', get_default_company())
+        validated_data.setdefault('company', get_request_company(self.context.get('request')))
         validated_data['direction'] = 'out'
         validated_data['sale'] = None
         validated_data['purchase'] = None
@@ -216,7 +216,7 @@ class EmployeeSalarySerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user
-        validated_data.setdefault('company', get_default_company())
+        validated_data.setdefault('company', get_request_company(self.context.get('request')))
         return super().create(validated_data)
 
 

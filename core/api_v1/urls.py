@@ -7,6 +7,7 @@ from rest_framework.routers import DefaultRouter
 # Import all viewsets
 from accounts.views import UserViewSet
 from companies.views import CompanyViewSet
+from companies.owner_views import TenantViewSet
 from products.views import ProductViewSet, CategoryViewSet
 from warehouses.views import (
     WarehouseViewSet,
@@ -27,6 +28,8 @@ router = DefaultRouter()
 # Register viewsets
 router.register(r'users', UserViewSet, basename='user')
 router.register(r'companies', CompanyViewSet, basename='company')
+# Панель владельца сервиса: компании-клиенты (только super_admin).
+router.register(r'tenants', TenantViewSet, basename='tenant')
 
 # Products
 router.register(r'products', ProductViewSet, basename='product')

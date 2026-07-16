@@ -13,6 +13,7 @@ from products.models import ProductPackage
 from products.models import Product
 from sales.models import Sale, SaleItem
 from warehouses.models import Warehouse, Stock, StockMovement
+from utils.testing import assign_company
 
 
 class SaleInvoiceApiTests(APITestCase):
@@ -47,6 +48,8 @@ class SaleInvoiceApiTests(APITestCase):
             phone='+996555000000',
             created_by=self.user,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.customer = Customer.objects.create(
             name='Test Customer',
             company=self.company,
@@ -315,6 +318,8 @@ class RetailBarcodeSaleApiTests(APITestCase):
             phone='+996555222222',
             created_by=self.user,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.customer = Customer.objects.create(
             name='Walk-in Customer',
             company=self.company,
@@ -917,6 +922,8 @@ class AgentSaleRequestApiTests(APITestCase):
             phone='+996555444444',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         CompanyMember.objects.create(company=self.company, user=self.agent, role='employee')
         CompanyMember.objects.create(company=self.company, user=self.other_agent, role='employee')
         self.customer = Customer.objects.create(
@@ -1342,6 +1349,8 @@ class SaleCancellationApiTests(APITestCase):
             phone='+996555777777',
             created_by=self.user,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.customer = Customer.objects.create(
             name='Cancel Customer',
             company=self.company,
@@ -1528,6 +1537,8 @@ class SaleListSearchTests(APITestCase):
             phone='+996555100100',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.customer = Customer.objects.create(
             name='Target Customer',
             company=self.company,
@@ -1661,6 +1672,8 @@ class CashierSaleApiTests(APITestCase):
             phone='+996555000000',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.warehouse = Warehouse.objects.create(
             name='Shop Warehouse',
             company=self.company,

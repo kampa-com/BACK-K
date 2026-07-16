@@ -18,6 +18,7 @@ from purchases.models import (
     SupplierReturn,
 )
 from warehouses.models import Warehouse, Stock, StockMovement
+from utils.testing import assign_company
 
 
 class PurchaseInvoiceApiTests(APITestCase):
@@ -51,6 +52,8 @@ class PurchaseInvoiceApiTests(APITestCase):
             phone='+996555000000',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.supplier = Supplier.objects.create(
             name='Test Supplier',
             company=self.company,
@@ -1001,6 +1004,8 @@ class PurchaseListSearchTests(APITestCase):
             phone='+996555303030',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.supplier = Supplier.objects.create(
             name='Target Supplier',
             company=self.company,

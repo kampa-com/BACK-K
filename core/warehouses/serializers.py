@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from companies.utils import get_default_company
+from companies.utils import get_request_company
 from .models import Warehouse, Stock, StockMovement
 from products.serializers import ProductListSerializer
 
@@ -22,7 +22,7 @@ class WarehouseSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user
-        validated_data.setdefault('company', get_default_company())
+        validated_data.setdefault('company', get_request_company(self.context.get('request')))
         return super().create(validated_data)
 
 

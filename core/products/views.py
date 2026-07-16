@@ -12,8 +12,9 @@ from accounts.permissions import (
     IsManagerOrCashierReadOnly,
     IsManagerOrLogisticsReadOnly,
 )
-from companies.utils import get_default_company
+from companies.utils import get_request_company
 from utils.api import apply_ordering, apply_search, paginate_response
+from utils.tenancy import CompanyScopedMixin
 from warehouses.models import Stock, StockMovement
 
 from .barcode_lookup import lookup_with_cache
@@ -29,10 +30,17 @@ from .serializers import (
 
 
 def get_company_for_create(request):
-    return get_default_company(), None
+    """Компания, в которую заводится новый объект — компания автора запроса."""
+    company = get_request_company(request)
+    if company is None:
+        return None, Response(
+            {'detail': 'Пользователь не привязан к компании.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return company, None
 
 
-class CategoryViewSet(viewsets.ModelViewSet):
+class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """
     ViewSet for Category model
 
@@ -107,7 +115,7 @@ class CategoryViewSet(viewsets.ModelViewSet):
         return paginate_response(request, products, ProductListSerializer)
 
 
-class ProductViewSet(viewsets.ModelViewSet):
+class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """
     ViewSet for Product model
 
@@ -317,7 +325,7 @@ class ProductViewSet(viewsets.ModelViewSet):
                     sku=self._sku_from_barcode(data['barcode']),
                     barcode=data['barcode'],
                     category=data.get('category_obj'),
-                    company=get_default_company(),
+                    company=get_request_company(request),
                     warehouse=warehouse,
                     unit=data.get('unit', 'pcs'),
                     purchase_price=data['purchase_price'],

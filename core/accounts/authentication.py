@@ -6,12 +6,33 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer, Toke
 from rest_framework_simplejwt.tokens import RefreshToken
 
 
+COMPANY_BLOCKED_MESSAGE = 'Доступ компании приостановлен. Свяжитесь с поддержкой.'
+
+
+def is_company_blocked(user):
+    """Компания сотрудника отключена владельцем сервиса.
+
+    У super_admin компании нет — его отключить таким образом нельзя.
+    """
+    company = getattr(user, 'company', None)
+    return company is not None and not company.is_active
+
+
 class VersionedTokenObtainPairSerializer(TokenObtainPairSerializer):
     @classmethod
     def get_token(cls, user):
         token = super().get_token(user)
         token['token_version'] = user.token_version
         return token
+
+    def validate(self, attrs):
+        data = super().validate(attrs)
+
+        # Заблокированная компания не пускает своих сотрудников внутрь.
+        if is_company_blocked(self.user):
+            raise AuthenticationFailed(COMPANY_BLOCKED_MESSAGE, code='company_blocked')
+
+        return data
 
 
 class VersionedTokenRefreshSerializer(TokenRefreshSerializer):
@@ -20,9 +41,20 @@ class VersionedTokenRefreshSerializer(TokenRefreshSerializer):
         user_id = refresh.get(api_settings.USER_ID_CLAIM)
         token_version = refresh.get('token_version', 0)
 
-        user = get_user_model().objects.filter(pk=user_id).only('id', 'token_version').first()
+        user = (
+            get_user_model()
+            .objects.filter(pk=user_id)
+            .select_related('company')
+            .only('id', 'token_version', 'company')
+            .first()
+        )
         if user is None or user.token_version != token_version:
             raise InvalidToken('Token is no longer valid')
+
+        # Блокировка компании должна обрывать и продление сессии, иначе сотрудник
+        # с живым refresh-токеном продолжал бы работать после отключения.
+        if is_company_blocked(user):
+            raise AuthenticationFailed(COMPANY_BLOCKED_MESSAGE, code='company_blocked')
 
         return super().validate(attrs)
 
@@ -34,5 +66,10 @@ class VersionedJWTAuthentication(JWTAuthentication):
 
         if user.token_version != token_version:
             raise AuthenticationFailed('Token is no longer valid', code='token_not_valid')
+
+        # Проверяем на каждом запросе, а не только при входе: блокировка компании
+        # должна действовать сразу, не дожидаясь истечения выданного токена.
+        if is_company_blocked(user):
+            raise AuthenticationFailed(COMPANY_BLOCKED_MESSAGE, code='company_blocked')
 
         return user

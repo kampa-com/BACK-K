@@ -9,6 +9,7 @@ from counterparties.models import Customer, DebtEntry
 from finance.models import Cashbox, EmployeeSalary, FinanceTransaction, Payment
 from sales.models import Sale
 from warehouses.models import Warehouse
+from utils.testing import assign_company
 
 
 class AgentFinanceReadAccessTests(APITestCase):
@@ -35,6 +36,8 @@ class AgentFinanceReadAccessTests(APITestCase):
             phone='+996555343434',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.cashbox = Cashbox.objects.create(
             name='Agent Visible Cashbox',
             type='cash',
@@ -208,6 +211,8 @@ class FinanceFilteringAndPaginationTests(APITestCase):
             phone='+996555121212',
             created_by=self.accountant,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.cashbox = Cashbox.objects.create(
             name='Main Cashbox',
             type='cash',
@@ -373,6 +378,7 @@ class FinanceFilteringAndPaginationTests(APITestCase):
             first_name='Expense',
             last_name='Manager',
             role='manager',
+            company=self.company,
         )
         self.client.force_authenticate(manager)
 

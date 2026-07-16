@@ -5,8 +5,10 @@ from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from django.db.models import Q
 from utils.api import apply_date_range, apply_ordering, apply_search, paginate_response
+from utils.tenancy import CompanyScopedMixin
 
-from companies.utils import get_default_company
+from companies.models import Company
+from companies.utils import get_request_company
 from counterparties.models import Customer, DebtEntry, Supplier
 from counterparties.serializers import (
     CustomerManualDebtSerializer,
@@ -26,14 +28,18 @@ MANAGER_ROLES = {'super_admin', 'company_admin', 'manager'}
 
 
 def get_visible_company_ids_for_user(user):
-    company_ids = list(user.companies.values_list('id', flat=True))
-    if company_ids:
-        return company_ids
-    default_company = get_default_company()
-    return [default_company.id] if default_company else []
+    """Компании, чьи данные пользователь вправе видеть.
+
+    У сотрудника это ровно его компания; у super_admin — все (он владелец сервиса).
+    """
+    if getattr(user, 'is_super_admin', False):
+        return list(Company.objects.values_list('id', flat=True))
+
+    company_id = getattr(user, 'company_id', None)
+    return [company_id] if company_id else []
 
 
-class CustomerViewSet(viewsets.ModelViewSet):
+class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """ViewSet for customer model."""
     queryset = Customer.objects.all()
     # Кассир обслуживает покупателей: ему нужно их находить и заводить.
@@ -162,7 +168,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
         return Response(DebtEntrySerializer(entry, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
 
-class SupplierViewSet(viewsets.ModelViewSet):
+class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """ViewSet for supplier model."""
     queryset = Supplier.objects.all()
     permission_classes = [IsAuthenticated, IsManager]

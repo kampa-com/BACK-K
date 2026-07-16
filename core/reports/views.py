@@ -19,6 +19,7 @@ from purchases.models import Purchase, PurchaseItem
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
 from utils.api import StandardResultsSetPagination, apply_search
 from utils.helpers import get_date_range
+from utils.tenancy import scope_queryset_to_company
 from warehouses.models import Stock, Warehouse
 from warehouses.history import apply_stock_snapshot
 
@@ -297,9 +298,19 @@ def filter_debt_entries_queryset(request, queryset):
     return apply_search(queryset, request, ['note', 'customer__name', 'supplier__name'])
 
 
-def low_stock_count():
+def for_company(queryset, user, company_field='company'):
+    """Отчёт считает только по компании пользователя.
+
+    Отчёты собирают выборки сами и мимо CompanyScopedMixin не проходят, поэтому
+    каждый запрос к данным арендатора оборачиваем здесь — иначе в выручку одной
+    компании попали бы продажи всех остальных.
+    """
+    return scope_queryset_to_company(queryset, user, company_field)
+
+
+def low_stock_count(user):
     count = 0
-    for product in Product.objects.filter(is_active=True):
+    for product in for_company(Product.objects.filter(is_active=True), user):
         total_stock = product.stocks.aggregate(total=Sum('quantity'))['total'] or Decimal('0.00')
         if total_stock < product.min_stock:
             count += 1
@@ -313,21 +324,21 @@ class DashboardView(APIView):
     def get(self, request):
         role = request.user.role
         if role in {'super_admin', 'company_admin', 'manager'}:
-            return Response(self.get_admin_dashboard())
+            return Response(self.get_admin_dashboard(request.user))
         if role == 'warehouse_worker':
-            return Response(self.get_warehouse_dashboard())
+            return Response(self.get_warehouse_dashboard(request.user))
         if role == 'agent':
             return Response(self.get_agent_dashboard(request.user))
         if role == 'driver':
             return Response(self.get_driver_dashboard(request.user))
-        return Response(self.get_employee_dashboard())
+        return Response(self.get_employee_dashboard(request.user))
 
-    def get_admin_dashboard(self):
+    def get_admin_dashboard(self, user):
         today = timezone.localdate()
         month_start, month_end = current_month_range()
 
-        sales = Sale.objects.all()
-        purchases = Purchase.objects.all()
+        sales = for_company(Sale.objects.all(), user)
+        purchases = for_company(Purchase.objects.all(), user)
 
         sales_payment_review = sales.filter(status='payment_pending').count()
         sales_warehouse_queue = sales.filter(status='confirmed').count()
@@ -351,26 +362,29 @@ class DashboardView(APIView):
                 'received_count': purchases.filter(status='received').count(),
             },
             'finance': {
-                'cashboxes_total_balance': serialize_decimal(aggregate_money(Cashbox.objects.all(), 'balance')),
-                'payments_today': serialize_decimal(aggregate_money(Payment.objects.filter(date=today), 'amount')),
+                'cashboxes_total_balance': serialize_decimal(aggregate_money(for_company(Cashbox.objects.all(), user), 'balance')),
+                'payments_today': serialize_decimal(aggregate_money(for_company(Payment.objects.filter(date=today), user), 'amount')),
                 'expenses_today': serialize_decimal(
-                    aggregate_money(SaleExpense.objects.filter(date=today), 'amount')
+                    aggregate_money(for_company(SaleExpense.objects.filter(date=today), user), 'amount')
                     + aggregate_money(
-                        Payment.objects.filter(
-                            date=today,
-                            direction='out',
-                            sale__isnull=True,
-                            purchase__isnull=True,
+                        for_company(
+                            Payment.objects.filter(
+                                date=today,
+                                direction='out',
+                                sale__isnull=True,
+                                purchase__isnull=True,
+                            ),
+                            user,
                         ),
                         'amount',
                     )
                 ),
-                'salaries_pending_total': serialize_decimal(aggregate_money(EmployeeSalary.objects.filter(status='pending'), 'amount')),
+                'salaries_pending_total': serialize_decimal(aggregate_money(for_company(EmployeeSalary.objects.filter(status='pending'), user), 'amount')),
             },
             'warehouse': {
-                'low_stock_count': low_stock_count(),
-                'products_count': Product.objects.count(),
-                'warehouses_count': Warehouse.objects.count(),
+                'low_stock_count': low_stock_count(user),
+                'products_count': for_company(Product.objects.all(), user).count(),
+                'warehouses_count': for_company(Warehouse.objects.all(), user).count(),
             },
             'queues': {
                 'sales_payment_review': sales_payment_review,
@@ -402,13 +416,16 @@ class DashboardView(APIView):
             ],
         }
 
-    def get_warehouse_dashboard(self):
+    def get_warehouse_dashboard(self, user):
         today = timezone.localdate()
         month_start, month_end = current_month_range()
 
-        ready_for_receiving = Purchase.objects.filter(status__in=PURCHASE_READY_STATUSES).count()
-        warehouse_queue = Sale.objects.filter(status='confirmed').count()
-        pickup_payment_waiting = Sale.objects.filter(
+        sales = for_company(Sale.objects.all(), user)
+        purchases = for_company(Purchase.objects.all(), user)
+
+        ready_for_receiving = purchases.filter(status__in=PURCHASE_READY_STATUSES).count()
+        warehouse_queue = sales.filter(status='confirmed').count()
+        pickup_payment_waiting = sales.filter(
             delivery_responsible_type='pickup',
             status='delivered',
         ).count()
@@ -416,12 +433,12 @@ class DashboardView(APIView):
         return {
             'purchases': {
                 'ready_for_receiving': ready_for_receiving,
-                'received_today': Purchase.objects.filter(status='received', received_at__date=today).count(),
-                'received_month': Purchase.objects.filter(status='received', received_at__date__range=(month_start, month_end)).count(),
+                'received_today': purchases.filter(status='received', received_at__date=today).count(),
+                'received_month': purchases.filter(status='received', received_at__date__range=(month_start, month_end)).count(),
             },
             'sales': {
                 'warehouse_queue': warehouse_queue,
-                'unloaded_today': Sale.objects.filter(unloaded_at__date=today).count(),
+                'unloaded_today': sales.filter(unloaded_at__date=today).count(),
                 'pickup_payment_waiting': pickup_payment_waiting,
             },
             'quick_links': [
@@ -444,12 +461,20 @@ class DashboardView(APIView):
         }
 
     def get_agent_dashboard(self, user):
-        sales = Sale.objects.filter(delivery_responsible_type='agent', assigned_agent=user)
-        returns = SaleReturn.objects.filter(sale__delivery_responsible_type='agent', sale__assigned_agent=user)
-        debt_customers = Customer.objects.filter(agents=user, balance__gt=0).distinct()
+        sales = for_company(
+            Sale.objects.filter(delivery_responsible_type='agent', assigned_agent=user), user
+        )
+        returns = for_company(
+            SaleReturn.objects.filter(
+                sale__delivery_responsible_type='agent', sale__assigned_agent=user
+            ),
+            user,
+        )
+        customers = for_company(Customer.objects.filter(agents=user), user).distinct()
+        debt_customers = customers.filter(balance__gt=0)
 
         return {
-            'customers_count': Customer.objects.filter(agents=user).distinct().count(),
+            'customers_count': customers.count(),
             'sales': {
                 'shipped_count': sales.filter(status='shipped').count(),
                 'delivered_count': sales.filter(status='delivered').count(),
@@ -491,7 +516,7 @@ class DashboardView(APIView):
         }
 
     def get_driver_dashboard(self, user):
-        purchase_deliveries = Purchase.objects.filter(assigned_driver=user)
+        purchase_deliveries = for_company(Purchase.objects.filter(assigned_driver=user), user)
 
         return {
             'purchase_deliveries': {
@@ -507,15 +532,18 @@ class DashboardView(APIView):
             ],
         }
 
-    def get_employee_dashboard(self):
+    def get_employee_dashboard(self, user):
+        sales = for_company(Sale.objects.all(), user)
+        purchases = for_company(Purchase.objects.all(), user)
+
         return {
-            'sales_warehouse_queue': Sale.objects.filter(status='confirmed').count(),
-            'sales_payment_review': Sale.objects.filter(status='payment_pending').count(),
-            'purchase_ready_for_receiving': Purchase.objects.filter(status__in=PURCHASE_READY_STATUSES).count(),
-            'purchase_assign_driver': Purchase.objects.filter(status='confirmed').count(),
-            'today_sales_total': serialize_decimal(aggregate_money(Sale.objects.filter(date=timezone.localdate()), 'total_amount')),
-            'month_sales_total': serialize_decimal(aggregate_money(Sale.objects.filter(date__range=current_month_range()), 'total_amount')),
-            'cashboxes_total_balance': serialize_decimal(aggregate_money(Cashbox.objects.all(), 'balance')),
+            'sales_warehouse_queue': sales.filter(status='confirmed').count(),
+            'sales_payment_review': sales.filter(status='payment_pending').count(),
+            'purchase_ready_for_receiving': purchases.filter(status__in=PURCHASE_READY_STATUSES).count(),
+            'purchase_assign_driver': purchases.filter(status='confirmed').count(),
+            'today_sales_total': serialize_decimal(aggregate_money(sales.filter(date=timezone.localdate()), 'total_amount')),
+            'month_sales_total': serialize_decimal(aggregate_money(sales.filter(date__range=current_month_range()), 'total_amount')),
+            'cashboxes_total_balance': serialize_decimal(aggregate_money(for_company(Cashbox.objects.all(), user), 'balance')),
             'quick_links': [],
         }
 
@@ -526,15 +554,17 @@ class DashboardReportView(APIView):
     def get(self, request):
         start_date, end_date = parse_report_dates(request)
 
+        user = request.user
+
         sales = filter_sales_queryset(
             request,
-            Sale.objects.filter(date__range=(start_date, end_date))
+            for_company(Sale.objects.filter(date__range=(start_date, end_date)), user)
         )
         purchases = filter_purchases_queryset(
             request,
-            Purchase.objects.filter(date__range=(start_date, end_date))
+            for_company(Purchase.objects.filter(date__range=(start_date, end_date)), user)
         )
-        payments = Payment.objects.filter(date__range=(start_date, end_date))
+        payments = for_company(Payment.objects.filter(date__range=(start_date, end_date)), user)
 
         sale_revenue = aggregate_money(sales, 'total_amount')
         purchase_cost = aggregate_money(purchases, 'total_amount')
@@ -542,7 +572,11 @@ class DashboardReportView(APIView):
         payments_out = aggregate_money(payments.filter(direction='out'), 'amount')
 
         gross_profit = (
-            SaleItem.objects.filter(sale__date__range=(start_date, end_date))
+            for_company(
+                SaleItem.objects.filter(sale__date__range=(start_date, end_date)),
+                user,
+                'sale__company',
+            )
             .aggregate(
                 total=Sum(
                     ExpressionWrapper(
@@ -555,7 +589,8 @@ class DashboardReportView(APIView):
         )
 
         stock_value = (
-            Stock.objects.aggregate(
+            for_company(Stock.objects.all(), user, 'warehouse__company')
+            .aggregate(
                 total=Sum(
                     ExpressionWrapper(
                         F('quantity') * F('product__purchase_price'),
@@ -567,7 +602,7 @@ class DashboardReportView(APIView):
         )
 
         low_stock = []
-        for product in Product.objects.filter(is_active=True):
+        for product in for_company(Product.objects.filter(is_active=True), user):
             total_stock = product.stocks.aggregate(total=Sum('quantity'))['total'] or Decimal('0.00')
             if total_stock < product.min_stock:
                 low_stock.append({
@@ -631,8 +666,8 @@ class DashboardReportView(APIView):
                 'stock_value_cost': serialize_decimal(stock_value),
                 'sales_count': sales.count(),
                 'purchases_count': purchases.count(),
-                'customers_count': Customer.objects.count(),
-                'suppliers_count': Supplier.objects.count(),
+                'customers_count': for_company(Customer.objects.all(), user).count(),
+                'suppliers_count': for_company(Supplier.objects.all(), user).count(),
                 'low_stock_count': len(low_stock),
             },
             'low_stock': paginated_block(request, low_stock_rows, page_param='low_stock_page', page_size_param='low_stock_page_size'),
@@ -646,12 +681,19 @@ class SalesReportView(APIView):
 
     def get(self, request):
         start_date, end_date = parse_report_dates(request)
+        user = request.user
         sales = filter_sales_queryset(
             request,
-            Sale.objects.filter(date__range=(start_date, end_date)).select_related('customer', 'warehouse')
+            for_company(
+                Sale.objects.filter(date__range=(start_date, end_date)), user
+            ).select_related('customer', 'warehouse')
         )
 
-        top_products = SaleItem.objects.filter(sale__date__range=(start_date, end_date))
+        top_products = for_company(
+            SaleItem.objects.filter(sale__date__range=(start_date, end_date)),
+            user,
+            'sale__company',
+        )
         if request.query_params.get('warehouse'):
             top_products = top_products.filter(sale__warehouse_id=request.query_params.get('warehouse'))
         if request.query_params.get('customer'):
@@ -721,12 +763,19 @@ class PurchasesReportView(APIView):
 
     def get(self, request):
         start_date, end_date = parse_report_dates(request)
+        user = request.user
         purchases = filter_purchases_queryset(
             request,
-            Purchase.objects.filter(date__range=(start_date, end_date)).select_related('supplier', 'warehouse')
+            for_company(
+                Purchase.objects.filter(date__range=(start_date, end_date)), user
+            ).select_related('supplier', 'warehouse')
         )
 
-        top_products = PurchaseItem.objects.filter(purchase__date__range=(start_date, end_date))
+        top_products = for_company(
+            PurchaseItem.objects.filter(purchase__date__range=(start_date, end_date)),
+            user,
+            'purchase__company',
+        )
         if request.query_params.get('warehouse'):
             top_products = top_products.filter(purchase__warehouse_id=request.query_params.get('warehouse'))
         if request.query_params.get('supplier'):
@@ -796,7 +845,9 @@ class StockReportView(APIView):
     def get(self, request):
         as_of_date = request.query_params.get('date')
         low_stock_only = (request.query_params.get('low_stock_only') or '').strip().lower() in {'1', 'true', 'yes'}
-        stocks = Stock.objects.select_related('product', 'warehouse').order_by('product__name', 'warehouse__name')
+        stocks = for_company(
+            Stock.objects.all(), request.user, 'warehouse__company'
+        ).select_related('product', 'warehouse').order_by('product__name', 'warehouse__name')
         stocks = filter_stocks_queryset(request, stocks)
         stocks = apply_stock_snapshot(stocks, as_of_date)
 
@@ -879,7 +930,11 @@ class ProfitReportView(APIView):
         start_date, end_date = parse_report_dates(request)
 
         rows = (
-            SaleItem.objects.filter(sale__date__range=(start_date, end_date))
+            for_company(
+                SaleItem.objects.filter(sale__date__range=(start_date, end_date)),
+                request.user,
+                'sale__company',
+            )
             .values('product_id', 'product__name')
             .annotate(
                 quantity_sold=Sum('quantity'),
@@ -932,8 +987,12 @@ class DebtsReportView(APIView):
     permission_classes = [IsAuthenticated, IsNotCashier]
 
     def get(self, request):
-        receivables_qs = Customer.objects.filter(balance__gt=0).select_related('agent').prefetch_related('agents').order_by('name')
-        payables_qs = Supplier.objects.filter(balance__gt=0).order_by('name')
+        receivables_qs = for_company(
+            Customer.objects.filter(balance__gt=0), request.user
+        ).select_related('agent').prefetch_related('agents').order_by('name')
+        payables_qs = for_company(
+            Supplier.objects.filter(balance__gt=0), request.user
+        ).order_by('name')
         customer_search = (request.query_params.get('receivables_search') or request.query_params.get('search') or '').strip()
         supplier_search = (request.query_params.get('payables_search') or request.query_params.get('search') or '').strip()
 
@@ -976,7 +1035,9 @@ class DebtsReportView(APIView):
 
         recent_entries = filter_debt_entries_queryset(
             request,
-            DebtEntry.objects.select_related('customer', 'supplier').order_by('-date', '-created_at')
+            for_company(DebtEntry.objects.all(), request.user)
+            .select_related('customer', 'supplier')
+            .order_by('-date', '-created_at')
         )[:200]
         total_receivables = sum((customer.balance for customer in receivables_qs), Decimal('0.00'))
         total_payables = sum((supplier.balance for supplier in payables_qs), Decimal('0.00'))

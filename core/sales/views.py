@@ -10,6 +10,7 @@ from django.db.models.deletion import ProtectedError
 from django.db.models import Q
 from django.utils import timezone
 from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
+from utils.tenancy import CompanyScopedMixin
 
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
 from sales.stock import InsufficientStockError
@@ -37,7 +38,7 @@ WAREHOUSE_ROLES = {'super_admin', 'company_admin', 'manager', 'warehouse_worker'
 DELIVERY_ROLES = {'agent'}
 
 
-class SaleViewSet(viewsets.ModelViewSet):
+class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """
     ViewSet for Sale model
 
@@ -691,7 +692,7 @@ class SaleViewSet(viewsets.ModelViewSet):
         return paginate_response(request, expenses, SaleExpenseSerializer, context={'request': request})
 
 
-class SaleExpenseViewSet(viewsets.ModelViewSet):
+class SaleExpenseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """ViewSet for additional sale expenses."""
     queryset = SaleExpense.objects.all()
     serializer_class = SaleExpenseSerializer
@@ -724,7 +725,7 @@ class SaleExpenseViewSet(viewsets.ModelViewSet):
         return super().partial_update(request, *args, **kwargs)
 
 
-class SaleReturnViewSet(viewsets.ModelViewSet):
+class SaleReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """
     ViewSet for customer returns.
 

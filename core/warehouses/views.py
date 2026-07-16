@@ -10,6 +10,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
 from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
+from utils.tenancy import CompanyScopedMixin
 
 from purchases.models import Purchase
 from sales.models import Sale
@@ -113,7 +114,7 @@ def apply_stock_movement_filters(queryset, request):
     )
 
 
-class WarehouseViewSet(viewsets.ModelViewSet):
+class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """
     ViewSet for Warehouse model
 
@@ -167,7 +168,7 @@ class WarehouseViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
-class StockViewSet(viewsets.ModelViewSet):
+class StockViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """
     ViewSet for Stock model
 
@@ -176,6 +177,7 @@ class StockViewSet(viewsets.ModelViewSet):
     update: Update stock quantity
     partial_update: Partially update stock
     """
+    company_field = 'warehouse__company'
     queryset = Stock.objects.all()
     permission_classes = [IsAuthenticated, IsManagerWarehouseAgentReadOnly]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
@@ -394,13 +396,14 @@ class StockViewSet(viewsets.ModelViewSet):
         })
 
 
-class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):
+class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     """
     ViewSet for StockMovement model (Read-only)
 
     list: Get list of stock movements
     retrieve: Get stock movement details
     """
+    company_field = 'warehouse__company'
     queryset = StockMovement.objects.all()
     serializer_class = StockMovementSerializer
     permission_classes = [IsAuthenticated, IsManager]

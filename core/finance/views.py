@@ -25,12 +25,13 @@ from finance.serializers import (
 )
 from sales.models import Sale
 from utils.api import StandardResultsSetPagination
+from utils.tenancy import CompanyScopedMixin
 
 
 MANUAL_EXPENSE_WRITE_ROLES = {'super_admin', 'company_admin', 'accountant', 'manager'}
 
 
-class CashboxViewSet(viewsets.ModelViewSet):
+class CashboxViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """ViewSet for cashboxes."""
     queryset = Cashbox.objects.all()
     permission_classes = [IsAuthenticated, IsAccountantOrAgentReadOnly]
@@ -50,7 +51,7 @@ class CashboxViewSet(viewsets.ModelViewSet):
         return Cashbox.objects.all()
 
 
-class PaymentViewSet(viewsets.ModelViewSet):
+class PaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """ViewSet for payments."""
     queryset = Payment.objects.all()
     # Деньги магазина — не дело кассира.
@@ -117,7 +118,7 @@ class PaymentViewSet(viewsets.ModelViewSet):
         return super().destroy(request, *args, **kwargs)
 
 
-class ManualExpenseViewSet(viewsets.ModelViewSet):
+class ManualExpenseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """ViewSet for standalone manual expenses like lunch and office costs."""
     queryset = Payment.objects.all()
     # Расходы магазина — не дело кассира.
@@ -162,7 +163,7 @@ class ManualExpenseViewSet(viewsets.ModelViewSet):
         return super().destroy(request, *args, **kwargs)
 
 
-class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
+class TransactionViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     """Read-only viewset for finance transactions."""
     queryset = FinanceTransaction.objects.all()
     serializer_class = FinanceTransactionSerializer
@@ -178,7 +179,7 @@ class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
         return FinanceTransaction.objects.select_related('cashbox', 'payment', 'created_by')
 
 
-class EmployeeSalaryViewSet(viewsets.ModelViewSet):
+class EmployeeSalaryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """ViewSet for employee salaries."""
     queryset = EmployeeSalary.objects.all()
     permission_classes = [IsAuthenticated, IsAccountant]

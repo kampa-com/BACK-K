@@ -11,6 +11,7 @@ from products.models import BarcodeCache, Product, ProductPackage
 from purchases.models import Purchase, PurchaseItem
 from sales.models import Sale, SaleItem
 from warehouses.models import Stock, StockMovement, Warehouse
+from utils.testing import assign_company
 
 
 class ProductPackageApiTests(APITestCase):
@@ -30,6 +31,8 @@ class ProductPackageApiTests(APITestCase):
             phone='+996555101010',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.warehouse = Warehouse.objects.create(
             name='Products Warehouse',
             company=self.company,
@@ -294,6 +297,8 @@ class BarcodeLookupApiTests(APITestCase):
             phone='+996555111111',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.warehouse = Warehouse.objects.create(
             name='Barcode Warehouse',
             company=self.company,

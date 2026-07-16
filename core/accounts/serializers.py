@@ -2,7 +2,7 @@ from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from djoser.serializers import UserCreateSerializer as BaseUserCreateSerializer
 from djoser.serializers import UserSerializer as BaseUserSerializer
-from companies.utils import get_default_company
+from companies.utils import get_request_company
 from counterparties.models import Customer
 from .models import User
 
@@ -27,11 +27,9 @@ class AgentCustomerAssignmentMixin:
             return None
         if getattr(request.user, 'role', None) == 'super_admin':
             return None
-        company_ids = list(request.user.companies.values_list('id', flat=True))
-        if company_ids:
-            return company_ids
-        default_company = get_default_company()
-        return [default_company.id] if default_company else []
+        # Сотрудник работает ровно в одной компании — её клиентов ему и назначаем.
+        company_id = getattr(request.user, 'company_id', None)
+        return [company_id] if company_id else []
 
     def _sync_assigned_customers(self, user, customer_ids):
         if customer_ids is None:
@@ -151,6 +149,14 @@ class UserAdminCreateSerializer(AgentCustomerAssignmentMixin, serializers.ModelS
     def create(self, validated_data):
         password = validated_data.pop('password')
         assigned_customer_ids = validated_data.pop('assigned_customer_ids', None)
+
+        # Сотрудник заводится в компанию того, кто его создал: админ компании
+        # набирает людей только себе. Клиент компанию не передаёт — подменить нельзя.
+        request = self.context.get('request')
+        creator_company = get_request_company(request)
+        if creator_company is not None:
+            validated_data['company'] = creator_company
+
         user = User.objects.create_user(password=password, **validated_data)
         self._sync_assigned_customers(user, assigned_customer_ids)
         return user

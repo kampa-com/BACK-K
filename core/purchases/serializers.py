@@ -4,7 +4,7 @@ from rest_framework import serializers
 from django.db import transaction
 from django.utils import timezone
 
-from companies.utils import get_default_company
+from companies.utils import get_request_company
 from products.models import ProductPackage
 from purchases.models import Purchase, PurchaseItem, PurchaseItemPackage, SupplierReturn, SupplierReturnItem
 
@@ -194,7 +194,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
         validated_data.pop('use_driver', False)
         user = self.context['request'].user
         validated_data['created_by'] = user
-        validated_data.setdefault('company', get_default_company())
+        validated_data.setdefault('company', get_request_company(self.context.get('request')))
 
         if validated_data.get('assigned_driver') and not validated_data.get('assigned_at'):
             validated_data['assigned_at'] = timezone.now()
@@ -716,7 +716,7 @@ class SupplierReturnSerializer(serializers.ModelSerializer):
         items_data = validated_data.pop('items', [])
         user = self.context['request'].user
         validated_data['created_by'] = user
-        validated_data.setdefault('company', get_default_company())
+        validated_data.setdefault('company', get_request_company(self.context.get('request')))
 
         supplier_return = SupplierReturn.objects.create(**validated_data)
         for item_data in items_data:

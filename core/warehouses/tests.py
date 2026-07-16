@@ -11,6 +11,7 @@ from accounts.models import User
 from companies.models import Company
 from products.models import Product, ProductPackage
 from warehouses.models import Warehouse, Stock, StockMovement
+from utils.testing import assign_company
 
 
 class StockManualAdjustmentApiTests(APITestCase):
@@ -30,6 +31,8 @@ class StockManualAdjustmentApiTests(APITestCase):
             phone='+996555909090',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.warehouse = Warehouse.objects.create(
             name='Manual Warehouse',
             company=self.company,
@@ -244,6 +247,8 @@ class AgentWarehouseReadAccessTests(APITestCase):
             phone='+996555121212',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.warehouse = Warehouse.objects.create(
             name='Agent Visible Warehouse',
             company=self.company,
@@ -308,6 +313,8 @@ class HistoricalStockApiTests(APITestCase):
             phone='+996555787878',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.warehouse = Warehouse.objects.create(
             name='History Warehouse',
             company=self.company,
@@ -398,6 +405,8 @@ class StockMovementHistoryApiTests(APITestCase):
             phone='+996555454545',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         self.warehouse = Warehouse.objects.create(
             name='Movement Warehouse',
             company=self.company,

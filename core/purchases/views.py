@@ -8,6 +8,7 @@ from django.db.models.deletion import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
 from django.utils import timezone
 from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
+from utils.tenancy import CompanyScopedMixin
 
 from accounts.models import User
 from accounts.permissions import IsLogisticsStaff
@@ -32,7 +33,7 @@ MANAGER_ROLES = {'super_admin', 'company_admin', 'manager'}
 WAREHOUSE_RECEIVER_ROLES = {'super_admin', 'company_admin', 'manager', 'warehouse_worker'}
 
 
-class PurchaseViewSet(viewsets.ModelViewSet):
+class PurchaseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """
     ViewSet for Purchase model
     """
@@ -478,7 +479,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         return paginate_response(request, payments, PaymentListSerializer)
 
 
-class SupplierReturnViewSet(viewsets.ModelViewSet):
+class SupplierReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """Return existing warehouse stock back to supplier."""
 
     queryset = SupplierReturn.objects.all()

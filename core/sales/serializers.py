@@ -5,7 +5,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from companies.utils import get_default_company
+from companies.utils import get_request_company
 from products.models import Product, ProductPackage
 from sales.models import Sale, SaleExpense, SaleItem, SaleItemPackage, SaleReturn, SaleReturnItem
 from sales.stock import validate_stock_availability
@@ -43,11 +43,17 @@ def validate_sale_stock_availability(warehouse, items_data, instance=None):
 
 
 def get_visible_company_ids_for_user(user):
-    company_ids = list(user.companies.values_list('id', flat=True))
-    if company_ids:
-        return company_ids
-    default_company = get_default_company()
-    return [default_company.id] if default_company else []
+    """Компании, чьи данные пользователь вправе видеть.
+
+    У сотрудника это ровно его компания; у super_admin — все (он владелец сервиса).
+    """
+    if getattr(user, 'is_super_admin', False):
+        from companies.models import Company
+
+        return list(Company.objects.values_list('id', flat=True))
+
+    company_id = getattr(user, 'company_id', None)
+    return [company_id] if company_id else []
 
 
 def resolve_sale_price_type(customer=None, assigned_agent=None):
@@ -323,7 +329,7 @@ class SaleSerializer(serializers.ModelSerializer):
         # свести по кассиру. Клиент это поле не передаёт, оно read-only.
         if user.is_cashier:
             validated_data['cashier'] = user
-        validated_data.setdefault('company', get_default_company())
+        validated_data.setdefault('company', get_request_company(self.context.get('request')))
         customer = validated_data.get('customer')
         assigned_agent = validated_data.get('assigned_agent')
         validated_data['price_type'] = resolve_sale_price_type(customer, assigned_agent)

@@ -1,7 +1,7 @@
 from django.db import transaction
 from rest_framework import serializers
 
-from companies.utils import get_default_company
+from companies.utils import get_request_company
 from warehouses.models import Stock
 
 from .models import Category, Product, ProductPackage
@@ -36,7 +36,7 @@ class CategorySerializer(serializers.ModelSerializer):
         read_only_fields = ('id', 'created_at', 'company')
 
     def create(self, validated_data):
-        validated_data.setdefault('company', get_default_company())
+        validated_data.setdefault('company', get_request_company(self.context.get('request')))
         return super().create(validated_data)
 
     def get_children_count(self, obj):
@@ -169,7 +169,7 @@ class ProductSerializer(serializers.ModelSerializer):
         if company is None and self.instance is not None:
             company = self.instance.company
         if company is None:
-            company = get_default_company()
+            company = get_request_company(self.context.get('request'))
 
         if company and warehouse.company_id != company.id:
             raise serializers.ValidationError(
@@ -180,7 +180,7 @@ class ProductSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         packages_data = validated_data.pop('packages', [])
         validated_data['created_by'] = self.context['request'].user
-        validated_data.setdefault('company', get_default_company())
+        validated_data.setdefault('company', get_request_company(self.context.get('request')))
         with transaction.atomic():
             product = super().create(validated_data)
             self._ensure_stock_row(product)

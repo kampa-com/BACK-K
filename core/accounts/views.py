@@ -6,8 +6,8 @@ from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth import update_session_auth_hash
 from django.db.models import Q
 from utils.api import StandardResultsSetPagination, apply_date_range, apply_ordering, apply_search, paginate_response
+from utils.tenancy import scope_queryset_to_company
 
-from companies.utils import get_default_company
 from .models import User
 from .serializers import (
     UserSerializer,
@@ -79,7 +79,9 @@ class UserViewSet(viewsets.ModelViewSet):
 
         # Company admin can see users in their companies
         if getattr(user, 'is_company_admin', False):
-            return User.objects.filter(companies__in=user.companies.all()).distinct()
+            if not user.company_id:
+                return User.objects.filter(id=user.id)
+            return User.objects.filter(company_id=user.company_id)
 
         # Others can only see themselves
         return User.objects.filter(id=user.id)
@@ -160,15 +162,8 @@ class UserViewSet(viewsets.ModelViewSet):
         from counterparties.models import Customer
         from counterparties.serializers import CustomerListSerializer
 
-        company_ids = list(request.user.companies.values_list('id', flat=True))
-        if not company_ids:
-            default_company = get_default_company()
-            company_ids = [default_company.id] if default_company else []
-
-        customers = Customer.objects.filter(
-            company_id__in=company_ids
-        ).filter(
-            Q(agents=request.user)
+        customers = scope_queryset_to_company(
+            Customer.objects.filter(agents=request.user), request.user
         ).distinct()
         customers = apply_search(customers, request, ['name', 'phone', 'email', 'contact_person'])
         is_active = request.query_params.get('is_active')
@@ -186,15 +181,8 @@ class UserViewSet(viewsets.ModelViewSet):
         from counterparties.models import Customer
         from counterparties.serializers import CustomerListSerializer
 
-        company_ids = list(request.user.companies.values_list('id', flat=True))
-        if not company_ids:
-            default_company = get_default_company()
-            company_ids = [default_company.id] if default_company else []
-
-        debts = Customer.objects.filter(
-            company_id__in=company_ids,
-            agents=request.user,
-            balance__gt=0,
+        debts = scope_queryset_to_company(
+            Customer.objects.filter(agents=request.user, balance__gt=0), request.user
         ).distinct()
         debts = apply_search(debts, request, ['name', 'phone', 'email', 'contact_person'])
         debts = apply_ordering(debts, request, ['name', 'created_at', 'balance'], ['-balance', 'name'])
@@ -222,7 +210,9 @@ class UserViewSet(viewsets.ModelViewSet):
         from sales.models import Sale
         from sales.serializers import SaleListSerializer
 
-        sales = Sale.objects.filter(assigned_agent=request.user)
+        sales = scope_queryset_to_company(
+            Sale.objects.filter(assigned_agent=request.user), request.user
+        )
         sales = apply_date_range(sales, request, 'date')
         status_value = request.query_params.get('status')
         if status_value:
@@ -243,7 +233,9 @@ class UserViewSet(viewsets.ModelViewSet):
         from sales.models import SaleReturn
         from sales.serializers import SaleReturnListSerializer
 
-        returns = SaleReturn.objects.filter(sale__assigned_agent=request.user)
+        returns = scope_queryset_to_company(
+            SaleReturn.objects.filter(sale__assigned_agent=request.user), request.user
+        )
         returns = apply_date_range(returns, request, 'date')
         status_value = request.query_params.get('status')
         if status_value:

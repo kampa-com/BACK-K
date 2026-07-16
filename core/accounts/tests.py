@@ -5,6 +5,7 @@ from rest_framework.test import APITestCase
 from accounts.models import User
 from companies.models import Company, CompanyMember
 from counterparties.models import Customer, DebtEntry
+from utils.testing import assign_company
 
 
 class ChangePasswordApiTests(APITestCase):
@@ -374,6 +375,8 @@ class AgentDebtsApiTests(APITestCase):
             phone='+996555100000',
             created_by=self.manager,
         )
+        # Сотрудник работает в компании — иначе изоляция данных его к ним не пустит.
+        assign_company(self.company, self)
         CompanyMember.objects.create(company=self.company, user=self.agent, role='employee')
         CompanyMember.objects.create(company=self.company, user=self.other_agent, role='employee')
         self.customer = Customer.objects.create(

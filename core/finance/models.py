@@ -2,7 +2,6 @@ from django.conf import settings
 from django.db import models, transaction
 from django.db.models import Sum
 
-from companies.utils import get_default_company
 
 
 class Cashbox(models.Model):
@@ -131,8 +130,10 @@ class Payment(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
 
-        if not self.company_id:
-            self.company = get_default_company()
+        # Компания платежа — компания его кассы: деньги не могут принадлежать
+        # одному арендатору, а лежать в кассе другого.
+        if not self.company_id and self.cashbox_id:
+            self.company_id = self.cashbox.company_id
 
         old_cashbox = None
         old_sale = None
@@ -384,8 +385,9 @@ class EmployeeSalary(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
 
-        if not self.company_id:
-            self.company = get_default_company()
+        # Компания зарплаты — компания кассы, из которой её платят.
+        if not self.company_id and self.cashbox_id:
+            self.company_id = self.cashbox.company_id
 
         old_cashbox = None
         if self.pk:

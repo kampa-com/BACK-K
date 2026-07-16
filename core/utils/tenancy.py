@@ -1,0 +1,72 @@
+"""Изоляция данных между компаниями-арендаторами.
+
+Каждая компания видит только свои товары, продажи, склады, деньги и контрагентов.
+Изоляция держится на ``User.company``: сотрудник работает ровно в одной компании,
+и запрос всегда сужается до неё — независимо от того, что прислал клиент.
+
+``super_admin`` — владелец сервиса, а не сотрудник арендатора: у него компании нет
+и он видит все данные (для поддержки и панели владельца).
+
+Правило: любой ViewSet с данными арендатора наследует :class:`CompanyScopedMixin`.
+Если у модели нет прямого ``company``, задайте путь в ``company_field``
+(например ``'warehouse__company'``).
+"""
+
+from rest_framework.exceptions import ValidationError as DRFValidationError
+
+
+def scope_queryset_to_company(queryset, user, company_field='company'):
+    """Сузить выборку до компании пользователя.
+
+    Отдельная функция, а не только миксин: её зовут кастомные @action-методы,
+    которые собирают queryset сами и мимо ``filter_queryset`` не проходят.
+    """
+    if getattr(user, 'is_super_admin', False):
+        return queryset
+
+    company_id = getattr(user, 'company_id', None)
+    if not company_id:
+        # Сотрудник без компании — данных арендатора у него нет.
+        return queryset.none()
+
+    return queryset.filter(**{f'{company_field}_id': company_id})
+
+
+class CompanyScopedMixin:
+    """Сужает выборку до компании пользователя и проставляет её при создании.
+
+    Фильтр стоит в ``filter_queryset``, а не в ``get_queryset``, специально:
+    половина вьюсетов переопределяет ``get_queryset`` под свои нужды и молча
+    затёрла бы изоляцию. ``filter_queryset`` же зовёт и list, и ``get_object()``,
+    поэтому чужой объект не найдётся ни в списке, ни по прямому id (404).
+    """
+
+    # Путь до компании от модели вьюсета. Переопределите, если связь непрямая.
+    company_field = 'company'
+
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        return scope_queryset_to_company(queryset, self.request.user, self.company_field)
+
+    def perform_create(self, serializer):
+        """Новый объект всегда принадлежит компании создателя.
+
+        company передаётся в ``save()``, поэтому подделать её через тело запроса
+        нельзя даже там, где поле не помечено read-only.
+        """
+        company_id = getattr(self.request.user, 'company_id', None)
+
+        if self.company_field != 'company':
+            # Связь с компанией непрямая (например через склад) — её задаёт
+            # выбранный объект, отдельно проставлять нечего.
+            serializer.save()
+            return
+
+        if not company_id:
+            # Без компании данные арендатора создавать некуда. Явная 400 вместо
+            # падения на NOT NULL где-то в недрах модели.
+            raise DRFValidationError(
+                {'detail': 'Пользователь не привязан к компании — создание данных недоступно.'}
+            )
+
+        serializer.save(company_id=company_id)

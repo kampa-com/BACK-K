@@ -66,6 +66,18 @@ class User(AbstractBaseUser, PermissionsMixin):
     date_joined = models.DateTimeField('Дата регистрации', default=timezone.now)
     last_login = models.DateTimeField('Последний вход', null=True, blank=True)
 
+    # Компания сотрудника — источник правды для изоляции данных: один аккаунт
+    # работает ровно в одной компании и видит только её товары, продажи и деньги.
+    # Пусто только у super_admin (владелец сервиса): он не принадлежит арендатору.
+    company = models.ForeignKey(
+        'companies.Company',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='staff',
+        verbose_name='Компания'
+    )
+
     companies = models.ManyToManyField(
         'companies.Company',
         through='companies.CompanyMember',
