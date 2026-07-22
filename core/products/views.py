@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import DecimalField, Q, Sum, Value
+from django.db.models import Count, DecimalField, Q, Sum, Value
 from django.db.models.functions import Coalesce
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
@@ -67,7 +67,9 @@ class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return CategorySerializer
 
     def get_queryset(self):
-        return Category.objects.all()
+        return Category.objects.select_related('parent').annotate(
+            products_count=Count('products', filter=Q(products__is_active=True), distinct=True),
+        )
 
     def create(self, request, *args, **kwargs):
         company, error_response = get_company_for_create(request)
@@ -320,18 +322,33 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         with transaction.atomic():
             if created:
-                product = Product.objects.create(
+                company = get_request_company(request)
+                fields = dict(
                     name=data['name'],
-                    sku=self._sku_from_barcode(data['barcode']),
                     barcode=data['barcode'],
                     category=data.get('category_obj'),
-                    company=get_request_company(request),
                     warehouse=warehouse,
                     unit=data.get('unit', 'pcs'),
                     purchase_price=data['purchase_price'],
                     selling_price=data['selling_price'],
-                    created_by=request.user,
+                    image_url=data.get('image_url', ''),
                 )
+                # Имя занято «удалённым» товаром — возрождаем из архива, а не плодим
+                # дубль (иначе unique_together (name, company) даст 500).
+                product = Product.archived_with_name(data['name'], company)
+                if product is not None:
+                    for attr, value in fields.items():
+                        setattr(product, attr, value)
+                    product.is_active = True
+                    product.created_by = request.user
+                    product.save()
+                else:
+                    product = Product.objects.create(
+                        sku=self._sku_from_barcode(data['barcode']),
+                        company=company,
+                        created_by=request.user,
+                        **fields,
+                    )
 
             # A package barcode carries several base units.
             base_quantity = data['quantity'] * package.units_count if package else data['quantity']

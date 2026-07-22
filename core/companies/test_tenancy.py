@@ -214,6 +214,32 @@ class TenantIsolationTests(APITestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(User.objects.get(email='new-worker@example.com').company, self.company_a)
 
+    def test_super_admin_with_company_works_inside_it(self):
+        """Владелец сервиса ведёт и свой магазин: компания важнее роли.
+
+        Раньше у super_admin компании не было вовсе, и он не мог завести даже
+        категорию — а данные его собственного магазина смешивались с чужими.
+        """
+        self.owner.company = self.company_a
+        self.owner.save(update_fields=['company'])
+        self.client.force_authenticate(self.owner)
+
+        created = self.client.post('/api/v1/categories/', {'name': 'Напитки'}, format='json')
+        self.assertEqual(created.status_code, 201, created.data)
+
+        products = self.client.get('/api/v1/products/')
+        names = {row['name'] for row in products.data['results']}
+        self.assertEqual(names, {'Товар А'})
+
+    def test_super_admin_without_company_sees_everything(self):
+        """«Чистый» владелец сервиса без компании видит всё — это нужно для поддержки."""
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.get('/api/v1/products/')
+
+        names = {row['name'] for row in response.data['results']}
+        self.assertEqual(names, {'Товар А', 'Товар Б'})
+
     def test_membership_binds_user_to_company(self):
         """CompanyMember и User.company не должны расходиться."""
         user = User.objects.create_user(

@@ -2,7 +2,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from companies.utils import get_request_company
-from warehouses.models import Stock
+from warehouses.models import Stock, StockMovement
 
 from .models import Category, Product, ProductPackage
 
@@ -47,10 +47,13 @@ class CategoryListSerializer(serializers.ModelSerializer):
     """Simplified serializer for category list"""
 
     parent_name = serializers.CharField(source='parent.name', read_only=True)
+    # Считается аннотацией во вьюсете — иначе список категорий делал бы
+    # по отдельному COUNT-запросу на каждую строку.
+    products_count = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = Category
-        fields = ('id', 'name', 'parent', 'parent_name', 'is_active')
+        fields = ('id', 'name', 'parent', 'parent_name', 'is_active', 'products_count')
 
 
 class ProductPackageSerializer(serializers.ModelSerializer):
@@ -109,12 +112,17 @@ class ProductSerializer(serializers.ModelSerializer):
     effective_price = serializers.SerializerMethodField()
     effective_price_type = serializers.SerializerMethodField()
     packages = ProductPackageSerializer(many=True, required=False)
+    # Стартовый остаток при заведении товара: не поле модели, применяется в create.
+    initial_quantity = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=False, allow_null=True, write_only=True
+    )
 
     class Meta:
         model = Product
         fields = (
             'id',
             'name',
+            'initial_quantity',
             'sku',
             'barcode',
             'category',
@@ -135,6 +143,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'margin',
             'min_stock',
             'image',
+            'image_url',
             'is_active',
             'created_at',
             'updated_at',
@@ -175,17 +184,72 @@ class ProductSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {'warehouse': '?????????? ???????????? ???????????????????????? ?????? ???? ????????????????, ?????? ?? ??????????.'}
             )
+
+        # Название товара уникально в пределах компании (unique_together в модели).
+        # Проверяем здесь, иначе дубль долетал бы до БД и падал как 500 IntegrityError
+        # вместо понятной ошибки формы. company приходит из запроса (read-only поле),
+        # поэтому UniqueTogetherValidator от DRF тут не строится — валидируем вручную.
+        # Блокируем только АКТИВНЫЙ дубль: если товар с таким именем «удалён»
+        # (is_active=False), его не видно в списке — при создании он будет возрождён
+        # (см. create), поэтому ошибку показывать не нужно.
+        name = attrs.get('name', getattr(self.instance, 'name', None))
+        if name and company:
+            duplicates = Product.objects.filter(name=name, company=company, is_active=True)
+            if self.instance is not None:
+                duplicates = duplicates.exclude(pk=self.instance.pk)
+            if duplicates.exists():
+                raise serializers.ValidationError(
+                    {'name': 'Товар с таким названием уже существует.'}
+                )
         return attrs
 
     def create(self, validated_data):
         packages_data = validated_data.pop('packages', [])
+        initial_quantity = validated_data.pop('initial_quantity', None)
         validated_data['created_by'] = self.context['request'].user
-        validated_data.setdefault('company', get_request_company(self.context.get('request')))
+        company = validated_data.setdefault(
+            'company', get_request_company(self.context.get('request'))
+        )
         with transaction.atomic():
-            product = super().create(validated_data)
+            # Имя занято «удалённым» товаром — возрождаем его с новыми данными формы,
+            # иначе создание нового ряда упёрлось бы в unique_together (name, company).
+            archived = Product.archived_with_name(validated_data.get('name'), company)
+            if archived is not None:
+                for attr, value in validated_data.items():
+                    setattr(archived, attr, value)
+                archived.is_active = True
+                archived.save()
+                product = archived
+            else:
+                product = super().create(validated_data)
             self._ensure_stock_row(product)
             self._sync_packages(product, packages_data)
+            self._apply_initial_stock(product, initial_quantity)
         return product
+
+    def _apply_initial_stock(self, product, quantity):
+        """Проставить стартовый остаток при заведении товара + движение «приход».
+
+        Чтобы оператору не приходилось отдельно заходить в приёмку/редактирование
+        сразу после создания. Ноль/пусто — остаток не трогаем.
+        """
+        if quantity is None or quantity <= 0 or not product.warehouse_id:
+            return
+
+        stock, _ = Stock.objects.get_or_create(product=product, warehouse=product.warehouse)
+        stock.quantity += quantity
+        stock.save(update_fields=['quantity', 'updated_at'])
+
+        StockMovement.objects.create(
+            product=product,
+            warehouse=product.warehouse,
+            movement_type='in',
+            quantity=quantity,
+            reference_type='initial_stock',
+            reference_id=stock.id,
+            note='Начальный остаток при создании товара.',
+            created_by=self.context['request'].user,
+        )
 
     def update(self, instance, validated_data):
         packages_data = validated_data.pop('packages', None)
@@ -278,6 +342,8 @@ class ProductListSerializer(serializers.ModelSerializer):
             'regional_price',
             'effective_price',
             'effective_price_type',
+            'image',
+            'image_url',
             'is_active',
             'packages',
             'total_stock',
@@ -366,6 +432,7 @@ class BarcodeReceiveSerializer(serializers.Serializer):
     )
     category = serializers.IntegerField(required=False, allow_null=True)
     unit = serializers.ChoiceField(choices=Product.UNIT_CHOICES, required=False, default='pcs')
+    image_url = serializers.URLField(max_length=500, required=False, allow_blank=True)
     note = serializers.CharField(required=False, allow_blank=True)
 
     def validate_quantity(self, value):
@@ -398,16 +465,24 @@ class BarcodeReceiveSerializer(serializers.Serializer):
         if product is not None:
             return attrs
 
-        # New barcode: the name may come from the external databases, prices may not.
+        # New barcode: the name (and a photo) may come from the external databases,
+        # prices may not. Look up once — the answer is cached — to backfill whatever
+        # the operator did not type in by hand.
         name = (attrs.get('name') or '').strip()
-        if not name:
+        image_url = (attrs.get('image_url') or '').strip()
+        info = None
+        if not name or not image_url:
             info, _ = lookup_with_cache(attrs['barcode'])
+        if not name:
             name = info.name if info else ''
         if not name:
             raise serializers.ValidationError(
                 {'name': 'Товар не найден во внешних базах — укажите название.'}
             )
         attrs['name'] = name
+        if not image_url and info and info.image_url:
+            image_url = info.image_url
+        attrs['image_url'] = image_url
 
         if attrs.get('purchase_price') is None or attrs.get('selling_price') is None:
             raise serializers.ValidationError(

@@ -1729,6 +1729,79 @@ class CashierSaleApiTests(APITestCase):
         stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
         self.assertEqual(stock.quantity, Decimal('98.00'))
 
+    def test_cash_sale_returns_change_for_customer(self):
+        """Вода за 100, покупатель дал 150 — сдача 50."""
+        self.client.force_authenticate(self.cashier)
+        payload = {**self._sale_payload(), 'payment_type': 'cash', 'cash_received': '150.00'}
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['total_amount'], '100.00')
+        self.assertEqual(response.data['cash_received'], '150.00')
+        self.assertEqual(response.data['change_due'], Decimal('50.00'))
+
+    def test_change_is_zero_when_cash_is_exact(self):
+        self.client.force_authenticate(self.cashier)
+        payload = {**self._sale_payload(), 'payment_type': 'cash', 'cash_received': '100.00'}
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['change_due'], Decimal('0.00'))
+
+    def test_cash_below_total_is_rejected(self):
+        """Дали меньше суммы чека — чек не проходит, склад не трогаем."""
+        self.client.force_authenticate(self.cashier)
+        payload = {**self._sale_payload(), 'payment_type': 'cash', 'cash_received': '50.00'}
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(Sale.objects.filter(cashier=self.cashier).count(), 0)
+        stock = Stock.objects.get(product=self.product, warehouse=self.warehouse)
+        self.assertEqual(stock.quantity, Decimal('100.00'))
+
+    def test_card_payment_needs_no_cash_received(self):
+        self.client.force_authenticate(self.cashier)
+        payload = {**self._sale_payload(), 'payment_type': 'card'}
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 201, response.data)
+        sale = Sale.objects.get(id=response.data['id'])
+        self.assertEqual(sale.payment_type, 'card')
+        self.assertIsNone(sale.cash_received)
+        self.assertEqual(sale.paid_amount, Decimal('100.00'))
+
+    def test_transfer_payment_is_accepted(self):
+        self.client.force_authenticate(self.cashier)
+        payload = {**self._sale_payload(), 'payment_type': 'transfer'}
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(Sale.objects.get(id=response.data['id']).payment_type, 'transfer')
+
+    def test_cash_received_is_rejected_for_card(self):
+        """Сдача с карты не бывает — значит это ошибка кассира, а не молчаливый ноль."""
+        self.client.force_authenticate(self.cashier)
+        payload = {**self._sale_payload(), 'payment_type': 'card', 'cash_received': '150.00'}
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('cash_received', response.data.get('errors', response.data))
+
+    def test_cashier_cannot_sell_on_credit(self):
+        """За прилавком долг вешать не на кого — покупатель анонимный."""
+        self.client.force_authenticate(self.cashier)
+        payload = {**self._sale_payload(), 'payment_type': 'credit'}
+
+        response = self.client.post('/api/v1/sales/', payload, format='json')
+
+        self.assertEqual(response.status_code, 400, response.data)
+
     def test_cashier_sale_allows_anonymous_customer(self):
         """У прилавка покупатель анонимный — имя не обязательно."""
         self.client.force_authenticate(self.cashier)

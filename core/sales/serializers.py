@@ -198,6 +198,8 @@ class SaleSerializer(serializers.ModelSerializer):
     payment_reviewed_by_name = serializers.CharField(source='payment_reviewed_by.get_full_name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
     cashier_name = serializers.CharField(source='cashier.get_full_name', read_only=True)
+    payment_type_display = serializers.CharField(source='get_payment_type_display', read_only=True)
+    change_due = serializers.ReadOnlyField()
     submitted_to_admin_at = serializers.DateTimeField(read_only=True)
     balance = serializers.ReadOnlyField()
     expenses_total = serializers.ReadOnlyField()
@@ -210,7 +212,8 @@ class SaleSerializer(serializers.ModelSerializer):
             'customer_phone', 'retail_customer_name', 'retail_customer_phone',
             'warehouse', 'warehouse_name', 'status', 'status_display',
             'sale_type', 'sale_type_display',
-            'payment_type', 'on_credit', 'price_type', 'price_type_display',
+            'payment_type', 'payment_type_display', 'cash_received', 'change_due',
+            'on_credit', 'price_type', 'price_type_display',
             'delivery_responsible_type', 'delivery_responsible_type_display',
             'assigned_agent', 'assigned_agent_name', 'assigned_driver',
             'assigned_driver_name',
@@ -266,6 +269,27 @@ class SaleSerializer(serializers.ModelSerializer):
         customer = attrs.get('customer', getattr(self.instance, 'customer', None))
         warehouse = attrs.get('warehouse', getattr(self.instance, 'warehouse', None))
         items_data = attrs.get('items')
+
+        payment_type = attrs.get('payment_type', getattr(self.instance, 'payment_type', 'cash'))
+        cash_received = attrs.get('cash_received', getattr(self.instance, 'cash_received', None))
+
+        if request and getattr(request.user, 'is_cashier', False):
+            if payment_type not in Sale.CASHIER_PAYMENT_TYPES:
+                raise serializers.ValidationError({
+                    'payment_type': 'На кассе доступны наличные, карта и перевод.'
+                })
+
+        if cash_received is not None:
+            if payment_type != 'cash':
+                # Сдача бывает только с наличных: по карте и переводу приходит
+                # ровно сумма чека.
+                raise serializers.ValidationError({
+                    'cash_received': 'Полученная сумма указывается только при оплате наличными.'
+                })
+            if cash_received <= 0:
+                raise serializers.ValidationError({
+                    'cash_received': 'Полученная сумма должна быть больше нуля.'
+                })
 
         if sale_type == 'retail':
             attrs['customer'] = None
@@ -527,6 +551,8 @@ class SaleListSerializer(serializers.ModelSerializer):
     payment_marked_by_name = serializers.CharField(source='payment_marked_by.get_full_name', read_only=True)
     payment_reviewed_by_name = serializers.CharField(source='payment_reviewed_by.get_full_name', read_only=True)
     cashier_name = serializers.CharField(source='cashier.get_full_name', read_only=True)
+    payment_type_display = serializers.CharField(source='get_payment_type_display', read_only=True)
+    change_due = serializers.ReadOnlyField()
     submitted_to_admin_at = serializers.DateTimeField(read_only=True)
     balance = serializers.ReadOnlyField()
     expenses_total = serializers.ReadOnlyField()
@@ -538,7 +564,8 @@ class SaleListSerializer(serializers.ModelSerializer):
         fields = (
             'id', 'number', 'date', 'customer_name', 'customer_phone', 'warehouse_name', 'status', 'status_display',
             'sale_type', 'sale_type_display',
-            'payment_type', 'on_credit', 'price_type', 'price_type_display',
+            'payment_type', 'payment_type_display', 'cash_received', 'change_due',
+            'on_credit', 'price_type', 'price_type_display',
             'delivery_responsible_type', 'delivery_responsible_type_display',
             'assigned_agent_name', 'delivery_status',
             'delivery_status_display', 'total_amount', 'paid_amount', 'balance',

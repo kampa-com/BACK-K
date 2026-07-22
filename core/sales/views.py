@@ -190,6 +190,12 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
         except DRFValidationError as exc:
             return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
+        except ValidationError as exc:
+            # Модель проверяет то, что известно только после расчёта суммы чека
+            # (например, хватает ли полученных наличных). Для клиента это ошибка
+            # ввода — 400, а не падение сервера.
+            detail = exc.message_dict if hasattr(exc, 'message_dict') else {'detail': exc.messages}
+            return Response(detail, status=status.HTTP_400_BAD_REQUEST)
 
     def update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:

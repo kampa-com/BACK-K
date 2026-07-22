@@ -12,8 +12,12 @@ COMPANY_BLOCKED_MESSAGE = 'Доступ компании приостановл�
 def is_company_blocked(user):
     """Компания сотрудника отключена владельцем сервиса.
 
-    У super_admin компании нет — его отключить таким образом нельзя.
+    super_admin не блокируется никогда: он владелец сервиса и, отключив свою же
+    компанию, иначе запер бы сам себя снаружи — вернуть доступ было бы некому.
     """
+    if getattr(user, 'is_super_admin', False):
+        return False
+
     company = getattr(user, 'company', None)
     return company is not None and not company.is_active
 

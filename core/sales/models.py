@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.conf import settings
@@ -23,9 +25,14 @@ class Sale(models.Model):
         ('cancelled', 'РћС‚РјРµРЅРµРЅ'),
     ]
     PAYMENT_TYPE_CHOICES = [
-        ('cash', 'РќР°Р»РёС‡РЅС‹Рµ'),
-        ('credit', 'РљСЂРµРґРёС‚'),
+        ('cash', 'Наличные'),
+        ('card', 'Карта'),
+        ('transfer', 'Перевод'),
+        ('credit', 'Кредит'),
     ]
+    # Способы, которыми платят за прилавком. Кредит сюда не входит: долг за
+    # анонимным розничным покупателем не числится, его не с кого спросить.
+    CASHIER_PAYMENT_TYPES = {'cash', 'card', 'transfer'}
     SALE_TYPE_CHOICES = [
         ('wholesale', '???????'),
         ('retail', '?????????'),
@@ -141,6 +148,12 @@ class Sale(models.Model):
 
     total_amount = models.DecimalField('РЎСѓРјРјР°', max_digits=12, decimal_places=2, default=0)
     paid_amount = models.DecimalField('РћРїР»Р°С‡РµРЅРѕ', max_digits=12, decimal_places=2, default=0)
+    # Сколько наличных дал покупатель. Нужно, чтобы посчитать сдачу и чтобы в конце
+    # смены было видно, сколько денег реально прошло через руки кассира.
+    # Пусто при оплате картой и переводом — там сдачи не бывает.
+    cash_received = models.DecimalField(
+        'Получено наличными', max_digits=12, decimal_places=2, null=True, blank=True
+    )
 
     note = models.TextField('РџСЂРёРјРµС‡Р°РЅРёРµ', blank=True)
 
@@ -219,6 +232,17 @@ class Sale(models.Model):
     @property
     def balance(self):
         return self.total_amount - self.paid_amount
+
+    @property
+    def change_due(self):
+        """Сдача покупателю: сколько дал минус сумма чека.
+
+        Считается, а не хранится: это разница двух известных чисел, и отдельное
+        поле могло бы разойтись с ними после правки чека.
+        """
+        if self.cash_received is None:
+            return Decimal('0.00')
+        return max(self.cash_received - self.total_amount, Decimal('0.00'))
 
     @property
     def expenses_total(self):
@@ -374,6 +398,13 @@ class Sale(models.Model):
         items = list(self.items.select_related('product'))
         if not items:
             raise ValidationError('Чек пустой — нельзя пробить продажу без товаров.')
+
+        # Наличными нельзя дать меньше суммы чека — иначе касса ушла бы в минус,
+        # а сдача получилась бы отрицательной.
+        if self.cash_received is not None and self.cash_received < self.total_amount:
+            raise ValidationError(
+                {'cash_received': 'Полученная сумма меньше суммы чека.'}
+            )
 
         validate_stock_availability(
             self.warehouse,
