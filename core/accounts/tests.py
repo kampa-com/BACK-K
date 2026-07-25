@@ -10,12 +10,16 @@ from utils.testing import assign_company
 
 class ChangePasswordApiTests(APITestCase):
     def setUp(self):
+        # Сотрудник обязан состоять в компании — без неё вход не даётся,
+        # потому что изоляция данных всё равно не показала бы ему ничего.
+        self.company = Company.objects.create(name='Kampa Passwords')
         self.user = User.objects.create_user(
             email='user@example.com',
             password='OldPass123!',
             first_name='Test',
             last_name='User',
             role='manager',
+            company=self.company,
         )
 
     def _login(self, password):

@@ -2,9 +2,10 @@
 URL configuration for МойСклад project.
 """
 from django.contrib import admin
-from django.urls import path, include
+from django.urls import path, include, re_path
 from django.conf import settings
 from django.conf.urls.static import static
+from django.views.static import serve
 from rest_framework import permissions
 from drf_yasg.views import get_schema_view
 from drf_yasg import openapi
@@ -37,7 +38,18 @@ urlpatterns = [
     path('api/v1/', include('api_v1.urls')),
 ]
 
-# Serve media files in development
+# Загруженные файлы (фото товаров) раздаём всегда, а не только при DEBUG.
+# Иначе при DEBUG=False они отдают 404 везде, где перед gunicorn нет nginx —
+# ровно как это было со статикой админки. Статику отдаёт whitenoise.
+# Через serve напрямую: хелпер static() при DEBUG=False молча возвращает пустой
+# список, и раздачи не появляется вовсе.
+urlpatterns += [
+    re_path(
+        r'^media/(?P<path>.*)$',
+        serve,
+        {'document_root': settings.MEDIA_ROOT},
+    ),
+]
+
 if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
     urlpatterns += static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)
