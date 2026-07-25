@@ -36,7 +36,7 @@ class SaleAdmin(admin.ModelAdmin):
             'fields': ('delivery_status', 'delivered_at', 'delivery_checked_at', 'delivery_confirmed_by', 'delivery_note')
         }),
         ('Тип платежа', {
-            'fields': ('payment_type', 'price_type')
+            'fields': ('payment_type', 'cash_received', 'price_type')
         }),
         ('Суммы', {
             'fields': ('total_amount', 'paid_amount')

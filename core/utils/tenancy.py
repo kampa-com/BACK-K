@@ -18,18 +18,25 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 def scope_queryset_to_company(queryset, user, company_field='company'):
     """Сузить выборку до компании пользователя.
 
+    Компания важнее роли: если человек в компании работает — он видит её данные и
+    только их, даже будучи super_admin. Владелец сервиса тоже ведёт свой магазин,
+    и мешать его товары с товарами клиентов нельзя.
+
+    super_admin без компании — «чистый» владелец сервиса: ему видно всё (нужно для
+    поддержки), а клиентов он смотрит через панель.
+
     Отдельная функция, а не только миксин: её зовут кастомные @action-методы,
     которые собирают queryset сами и мимо ``filter_queryset`` не проходят.
     """
+    company_id = getattr(user, 'company_id', None)
+    if company_id:
+        return queryset.filter(**{f'{company_field}_id': company_id})
+
     if getattr(user, 'is_super_admin', False):
         return queryset
 
-    company_id = getattr(user, 'company_id', None)
-    if not company_id:
-        # Сотрудник без компании — данных арендатора у него нет.
-        return queryset.none()
-
-    return queryset.filter(**{f'{company_field}_id': company_id})
+    # Сотрудник без компании — данных арендатора у него нет.
+    return queryset.none()
 
 
 class CompanyScopedMixin:

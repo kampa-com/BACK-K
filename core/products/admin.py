@@ -26,7 +26,7 @@ class BarcodeCacheAdmin(admin.ModelAdmin):
     list_display = ('barcode', 'name', 'brand', 'category_hint', 'source', 'created_at')
     list_filter = ('source',)
     search_fields = ('barcode', 'name')
-    readonly_fields = ('barcode', 'name', 'brand', 'category_hint', 'source')
+    readonly_fields = ('barcode', 'name', 'brand', 'category_hint', 'image_url', 'source')
 
     def has_add_permission(self, request):
         return False

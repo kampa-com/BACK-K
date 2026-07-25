@@ -214,6 +214,32 @@ class TenantIsolationTests(APITestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(User.objects.get(email='new-worker@example.com').company, self.company_a)
 
+    def test_super_admin_with_company_works_inside_it(self):
+        """Владелец сервиса ведёт и свой магазин: компания важнее роли.
+
+        Раньше у super_admin компании не было вовсе, и он не мог завести даже
+        категорию — а данные его собственного магазина смешивались с чужими.
+        """
+        self.owner.company = self.company_a
+        self.owner.save(update_fields=['company'])
+        self.client.force_authenticate(self.owner)
+
+        created = self.client.post('/api/v1/categories/', {'name': 'Напитки'}, format='json')
+        self.assertEqual(created.status_code, 201, created.data)
+
+        products = self.client.get('/api/v1/products/')
+        names = {row['name'] for row in products.data['results']}
+        self.assertEqual(names, {'Товар А'})
+
+    def test_super_admin_without_company_sees_everything(self):
+        """«Чистый» владелец сервиса без компании видит всё — это нужно для поддержки."""
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.get('/api/v1/products/')
+
+        names = {row['name'] for row in response.data['results']}
+        self.assertEqual(names, {'Товар А', 'Товар Б'})
+
     def test_membership_binds_user_to_company(self):
         """CompanyMember и User.company не должны расходиться."""
         user = User.objects.create_user(
@@ -271,6 +297,101 @@ class BlockedCompanyTests(APITestCase):
         self.company.save(update_fields=['is_active'])
 
         self.assertEqual(self.client.get('/api/v1/products/').status_code, 401)
+
+
+class UserWithoutCompanyTests(APITestCase):
+    """Сотрудник без компании получает объяснение, а не пустую систему.
+
+    Так бывает после ``createsuperuser`` со сменой роли или если аккаунт завели
+    в Django-админке, не заполнив компанию: изоляция данных не покажет ему ни
+    складов, ни товаров — и человек не поймёт, почему всё пусто.
+    """
+
+    def setUp(self):
+        self.orphan = User.objects.create_user(
+            email='orphan@example.com', password='pass12345',
+            first_name='Без', last_name='Компании', role='cashier',
+        )
+
+    def test_login_is_rejected_with_clear_reason(self):
+        response = self.client.post('/api/v1/auth/jwt/create/', {
+            'email': 'orphan@example.com',
+            'password': 'pass12345',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.data.get('code'), 'no_company')
+
+    def test_login_works_once_company_is_assigned(self):
+        company = Company.objects.create(name='Приютившая', created_by=self.orphan)
+        self.orphan.company = company
+        self.orphan.save(update_fields=['company'])
+
+        response = self.client.post('/api/v1/auth/jwt/create/', {
+            'email': 'orphan@example.com',
+            'password': 'pass12345',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_super_admin_without_company_still_logs_in(self):
+        """Владельца сервиса это правило не касается — он не сотрудник арендатора."""
+        User.objects.create_user(
+            email='service@example.com', password='pass12345',
+            first_name='Сервис', last_name='Владелец', role='super_admin',
+        )
+
+        response = self.client.post('/api/v1/auth/jwt/create/', {
+            'email': 'service@example.com',
+            'password': 'pass12345',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 200, response.data)
+
+
+class CashierWarehouseAccessTests(APITestCase):
+    """Кассиру нужны склады: без них он не пробьёт ни одного чека."""
+
+    def setUp(self):
+        self.manager = User.objects.create_user(
+            email='wh-manager@example.com', password='pass12345',
+            first_name='Склад', last_name='Менеджер', role='manager',
+        )
+        self.company = Company.objects.create(name='Магазин', created_by=self.manager)
+        self.manager.company = self.company
+        self.manager.save(update_fields=['company'])
+
+        self.cashier = User.objects.create_user(
+            email='wh-cashier@example.com', password='pass12345',
+            first_name='Кассир', last_name='Магазина', role='cashier',
+            company=self.company,
+        )
+        Warehouse.objects.create(name='Основной', company=self.company, created_by=self.manager)
+
+    def test_cashier_sees_company_warehouses(self):
+        self.client.force_authenticate(self.cashier)
+
+        response = self.client.get('/api/v1/warehouses/', {'page_size': 100, 'is_active': 'true'})
+
+        self.assertEqual(response.status_code, 200)
+        names = {row['name'] for row in response.data['results']}
+        self.assertEqual(names, {'Основной'})
+
+    def test_cashier_does_not_see_foreign_warehouses(self):
+        other_manager = User.objects.create_user(
+            email='other-wh@example.com', password='pass12345',
+            first_name='Чужой', last_name='Менеджер', role='manager',
+        )
+        other_company = Company.objects.create(name='Чужой магазин', created_by=other_manager)
+        Warehouse.objects.create(
+            name='Чужой склад', company=other_company, created_by=other_manager
+        )
+        self.client.force_authenticate(self.cashier)
+
+        response = self.client.get('/api/v1/warehouses/')
+
+        names = {row['name'] for row in response.data['results']}
+        self.assertEqual(names, {'Основной'})
 
 
 class OwnerPanelTests(APITestCase):

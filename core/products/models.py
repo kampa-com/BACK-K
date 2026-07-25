@@ -96,6 +96,10 @@ class Product(models.Model):
 
     # Image
     image = models.ImageField('Изображение', upload_to='products/', blank=True, null=True)
+    # Ссылка на фото из внешней базы (EAN-Search / ean13.info / barcode-list.ru)
+    # или введённая оператором вручную. Храним URL, а не файл — фото приходит
+    # при сканировании штрих-кода, скачивать его на сервер не требуется.
+    image_url = models.URLField('Ссылка на изображение', max_length=500, blank=True)
 
     # Metadata
     is_active = models.BooleanField('Активен', default=True)
@@ -194,6 +198,18 @@ class Product(models.Model):
 
         return None, None, None
 
+    @classmethod
+    def archived_with_name(cls, name, company):
+        """Найти «удалённый» (is_active=False) товар с таким именем в компании.
+
+        Удаление у товара мягкое (см. ProductViewSet.destroy), поэтому имя остаётся
+        занятым уникальным ограничением (name, company). Этот метод позволяет при
+        повторном заведении вернуть товар из архива, а не упереться в дубль.
+        """
+        if not name or company is None:
+            return None
+        return cls.objects.filter(name=name, company=company, is_active=False).first()
+
     @property
     def margin(self):
         """Calculate margin"""
@@ -259,6 +275,7 @@ class BarcodeCache(models.Model):
     name = models.CharField('Название из базы', max_length=255)
     brand = models.CharField('Производитель', max_length=120, blank=True)
     category_hint = models.CharField('Категория из базы', max_length=120, blank=True)
+    image_url = models.URLField('Ссылка на изображение', max_length=500, blank=True)
     source = models.CharField('Источник', max_length=50)
     created_at = models.DateTimeField('Дата создания', auto_now_add=True)
     updated_at = models.DateTimeField('Дата обновления', auto_now=True)

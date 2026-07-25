@@ -4,10 +4,13 @@ When a scanned barcode is not in the catalog, we ask public barcode databases fo
 the product name so the operator only has to enter the quantity (and prices for a
 brand new product) instead of typing the whole product card by hand.
 
-Providers are queried in order, first hit wins:
-  1. EAN-Search.org  — official REST API, requires a token (``EAN_SEARCH_TOKEN``).
-  2. ean13.info      — no public API, the product page HTML is parsed.
-  3. barcode-list.ru — no public API, the search page HTML is parsed.
+Providers are queried in order; the name comes from the first hit, the photo from
+the first source that has one:
+  1. Open Food Facts — free JSON API, no token; real photo for groceries/drinks.
+  2. UPCitemdb       — free trial JSON API, no key; photo for general merchandise.
+  3. EAN-Search.org  — official REST API, requires a token (``EAN_SEARCH_TOKEN``).
+  4. ean13.info      — no public API, the product page HTML is parsed.
+  5. barcode-list.ru — no public API, the search page HTML is parsed.
 
 Providers 2 and 3 are best-effort: if the site is down, changed its markup or does
 not know the barcode, the provider returns ``None`` and the operator simply types
@@ -39,6 +42,7 @@ class BarcodeInfo:
     name: str
     brand: str = ''
     category: str = ''
+    image_url: str = ''
     source: str = ''
 
     def as_dict(self):
@@ -47,6 +51,7 @@ class BarcodeInfo:
             'name': self.name,
             'brand': self.brand,
             'category': self.category,
+            'image_url': self.image_url,
             'source': self.source,
         }
 
@@ -54,6 +59,39 @@ class BarcodeInfo:
 def _text(raw):
     """Strip tags and collapse whitespace in a chunk of HTML."""
     return re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', raw))).strip()
+
+
+# og:image / twitter:image в <head> — самый переносимый способ вытащить фото
+# товара со страницы, не завязываясь на конкретную вёрстку сайта.
+_OG_IMAGE_RE = re.compile(
+    r'<meta\s+(?:property|name)=["\'](?:og:image|twitter:image)["\']\s+content=["\'](?P<url>[^"\']+)["\']',
+    re.IGNORECASE,
+)
+
+# Сайты отдают в og:image заглушку «нет фото» (например ean13.info -> nofoto.svg),
+# а не пустое значение. Такие ссылки — не фото товара, их нельзя показывать.
+_PLACEHOLDER_IMAGE_RE = re.compile(
+    r'nofoto|no-?photo|no-?image|noimage|placeholder|default\.|blank\.|dummy',
+    re.IGNORECASE,
+)
+
+
+def _og_image(page):
+    """Best-effort: URL реального фото товара из og:image/twitter:image.
+
+    Возвращает '' если фото нет: относительные/data-uri ссылки, картинки-заглушки
+    «нет фото» и векторные иконки (.svg — фото товара всегда растровое) отсекаются,
+    чтобы во фронт не улетел битый или мусорный src.
+    """
+    match = _OG_IMAGE_RE.search(page)
+    if not match:
+        return ''
+    url = html.unescape(match.group('url')).strip()
+    if not url.startswith('http'):
+        return ''
+    if url.lower().endswith('.svg') or _PLACEHOLDER_IMAGE_RE.search(url):
+        return ''
+    return url
 
 
 class BaseProvider:
@@ -78,6 +116,93 @@ class BaseProvider:
             logger.info('%s: HTTP %s for %s', self.name, response.status_code, url)
             return None
         return response
+
+
+class OpenFoodFactsProvider(BaseProvider):
+    """Open Food Facts — бесплатная база продуктов и напитков без токена.
+
+    Отдаёт готовый JSON с названием и, главное, реальным фото товара
+    (front-фото упаковки). Идеально для продуктового магазина; для непищевых
+    товаров вернёт «не найдено» и запрос уйдёт в следующие базы.
+    """
+
+    name = 'openfoodfacts.org'
+    URL = 'https://world.openfoodfacts.org/api/v2/product/{barcode}.json'
+    FIELDS = 'product_name,product_name_ru,brands,categories,image_front_url,image_url'
+
+    def lookup(self, barcode):
+        response = self._get(self.URL.format(barcode=barcode), params={'fields': self.FIELDS})
+        if response is None:
+            return None
+
+        try:
+            payload = response.json()
+        except ValueError:
+            logger.warning('%s: invalid JSON', self.name)
+            return None
+
+        if payload.get('status') != 1:
+            return None
+
+        product = payload.get('product') or {}
+        name = (product.get('product_name_ru') or product.get('product_name') or '').strip()
+        if not name:
+            return None
+
+        image_url = (product.get('image_front_url') or product.get('image_url') or '').strip()
+        return BarcodeInfo(
+            barcode=barcode,
+            name=name[:255],
+            brand=(product.get('brands') or '').split(',')[0].strip()[:120],
+            category=(product.get('categories') or '').split(',')[0].strip()[:120],
+            image_url=image_url if image_url.startswith('http') else '',
+            source=self.name,
+        )
+
+
+class UpcItemDbProvider(BaseProvider):
+    """UPCitemdb — бесплатный trial-эндпоинт (без ключа, ~100 запросов/день).
+
+    Покрывает не только продукты, но и бытовые/промтовары, часто с фото товара.
+    Дополняет Open Food Facts там, где тот пустой (непищёвка).
+    """
+
+    name = 'upcitemdb.com'
+    URL = 'https://api.upcitemdb.com/prod/trial/lookup'
+
+    def lookup(self, barcode):
+        response = self._get(self.URL, params={'upc': barcode})
+        if response is None:
+            return None
+
+        try:
+            payload = response.json()
+        except ValueError:
+            logger.warning('%s: invalid JSON', self.name)
+            return None
+
+        items = payload.get('items') or []
+        if not items:
+            return None
+
+        item = items[0]
+        name = (item.get('title') or '').strip()
+        if not name:
+            return None
+
+        images = item.get('images') or []
+        image_url = next(
+            (url for url in images if isinstance(url, str) and url.startswith('http')),
+            '',
+        )
+        return BarcodeInfo(
+            barcode=barcode,
+            name=name[:255],
+            brand=(item.get('brand') or '').strip()[:120],
+            category=(item.get('category') or '').split('>')[-1].strip()[:120],
+            image_url=image_url,
+            source=self.name,
+        )
 
 
 class EanSearchProvider(BaseProvider):
@@ -178,6 +303,7 @@ class Ean13InfoProvider(BaseProvider):
             name=name[:255],
             brand=brand,
             category=category,
+            image_url=_og_image(response.text),
             source=self.name,
         )
 
@@ -209,7 +335,12 @@ class BarcodeListProvider(BaseProvider):
         if not name:
             return None
 
-        return BarcodeInfo(barcode=barcode, name=name[:255], source=self.name)
+        return BarcodeInfo(
+            barcode=barcode,
+            name=name[:255],
+            image_url=_og_image(response.text),
+            source=self.name,
+        )
 
     def _name_from_title(self, page, barcode):
         match = self.H1_RE.search(page)
@@ -234,6 +365,10 @@ class BarcodeListProvider(BaseProvider):
 
 
 PROVIDERS = [
+    # Сначала базы с реальными фото товаров: Open Food Facts (продукты) и
+    # UPCitemdb (в т.ч. непищёвка). Дальше — источники, дающие в основном название.
+    OpenFoodFactsProvider(),
+    UpcItemDbProvider(),
     EanSearchProvider(),
     Ean13InfoProvider(),
     BarcodeListProvider(),
@@ -241,7 +376,13 @@ PROVIDERS = [
 
 
 def lookup_external(barcode):
-    """Query external databases in order. Never raises: an outage returns ``None``."""
+    """Опросить внешние базы по порядку. Никогда не бросает: сбой сети → ``None``.
+
+    Название берём у первой ответившей базы (порядок = приоритет качества имени).
+    Если у неё нет фото — добираем ссылку на фото из следующих баз, у которых оно
+    есть. Так название остаётся аккуратным, а фото находится максимально часто.
+    """
+    result = None
     for provider in PROVIDERS:
         if not provider.enabled:
             continue
@@ -250,12 +391,23 @@ def lookup_external(barcode):
         except Exception as error:  # noqa: BLE001 — an external site must not break the flow
             logger.warning('Barcode provider %s failed: %s', provider.name, error)
             continue
-        if info is not None:
-            logger.info('Barcode %s resolved by %s: %s', barcode, provider.name, info.name)
-            return info
+        if info is None:
+            continue
 
-    logger.info('Barcode %s not found in any external database', barcode)
-    return None
+        if result is None:
+            result = info
+            logger.info('Barcode %s resolved by %s: %s', barcode, provider.name, info.name)
+        elif not result.image_url and info.image_url:
+            result.image_url = info.image_url
+            logger.info('Barcode %s photo backfilled from %s', barcode, provider.name)
+
+        # И название, и фото на руках — дальше опрашивать базы незачем.
+        if result.image_url:
+            break
+
+    if result is None:
+        logger.info('Barcode %s not found in any external database', barcode)
+    return result
 
 
 def lookup_with_cache(barcode):
@@ -278,6 +430,7 @@ def lookup_with_cache(barcode):
                 name=cached.name,
                 brand=cached.brand,
                 category=cached.category_hint,
+                image_url=cached.image_url,
                 source=cached.source,
             ),
             True,
@@ -296,6 +449,7 @@ def lookup_with_cache(barcode):
             'name': info.name,
             'brand': info.brand,
             'category_hint': info.category,
+            'image_url': info.image_url,
             'source': info.source,
         },
     )
