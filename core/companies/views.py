@@ -1,7 +1,10 @@
+import io
+
+from django.http import HttpResponse
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAuthenticated, AllowAny
 from django.shortcuts import get_object_or_404
 from utils.api import apply_ordering, apply_search, paginate_response
 
@@ -115,3 +118,63 @@ class CompanyViewSet(viewsets.ModelViewSet):
 
         member.delete()
         return Response({'detail': 'Участник удален'}, status=status.HTTP_204_NO_CONTENT)
+
+    @action(
+        detail=True,
+        methods=['get'],
+        url_path='mbank-qr',
+        url_name='mbank_qr',
+        permission_classes=[AllowAny]
+    )
+    def mbank_qr(self, request, pk=None):
+        """Generate and return a static MBank QR-code PNG for the company.
+
+        The QR encodes a ``tel:`` URI with the owner's MBank phone number so
+        that any MBank / Elsom / OДО compatible app opens the transfer form
+        pre-filled with the recipient's number.
+
+        Optional query param ``amount`` pre-fills the amount on supporting apps.
+        """
+        import qrcode
+        from qrcode.image.pure import PyPNGImage
+
+        company = get_object_or_404(Company, pk=pk)
+
+        if not company.mbank_phone:
+            return Response(
+                {'detail': 'Номер MBank не указан. Укажите mbank_phone в настройках компании.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        phone = company.mbank_phone.strip()
+        # Normalize: ensure it starts with +
+        if phone.startswith('0'):
+            phone = '+996' + phone[1:]
+        elif not phone.startswith('+'):
+            phone = '+' + phone
+
+        amount = request.query_params.get('amount', '').strip()
+
+        # Build QR content
+        # tel: URI is universally recognized by MBank, Elsom, OДО and other
+        # Kyrgyz banking apps — opens transfer form with recipient pre-filled.
+        if amount:
+            qr_content = f'tel:{phone}?amount={amount}'
+        else:
+            qr_content = f'tel:{phone}'
+
+        qr = qrcode.QRCode(
+            version=None,            # auto-size
+            error_correction=qrcode.constants.ERROR_CORRECT_M,
+            box_size=10,
+            border=4,
+        )
+        qr.add_data(qr_content)
+        qr.make(fit=True)
+
+        img = qr.make_image(fill_color='black', back_color='white')
+        buf = io.BytesIO()
+        img.save(buf, format='PNG')
+        buf.seek(0)
+
+        return HttpResponse(buf.getvalue(), content_type='image/png')

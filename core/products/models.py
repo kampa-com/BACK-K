@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import models
 from django.conf import settings
 
@@ -80,6 +82,15 @@ class Product(models.Model):
     vip_price = models.DecimalField('VIP цена', max_digits=12, decimal_places=2, default=0)
     regional_price = models.DecimalField('Региональная цена', max_digits=12, decimal_places=2, default=0)
 
+    # Weight barcode support (EAN-13 scales format: 22XXXXXWWWWWC)
+    weight_barcode_prefix = models.CharField(
+        'Код для весового штрихкода',
+        max_length=5,
+        blank=True,
+        db_index=True,
+        help_text='5-значный код товара, прошиваемый в весы (формат штрихкода: 22XXXXXWWWWWC)',
+    )
+
     # Stock tracking
     min_stock = models.DecimalField('Минимальный остаток', max_digits=12, decimal_places=2, default=0)
 
@@ -108,24 +119,62 @@ class Product(models.Model):
         return self.name
 
     @classmethod
+    def parse_weight_barcode(cls, barcode, company=None):
+        """Разобрать весовой штрихкод EAN-13 формата 22XXXXXWWWWWC.
+
+        Формат весовых штрихкодов, генерируемых электронными весами:
+          - Символ 0:   '2'
+          - Символ 1:   '2'
+          - Символы 2-6: XXXXX — 5-значный код товара (weight_barcode_prefix)
+          - Символы 7-11: WWWWW — вес в граммах (например 01450 = 1.450 кг)
+          - Символ 12:  C — контрольная цифра EAN-13
+
+        Возвращает ``(product, weight_kg)`` или ``(None, None)`` если штрихкод
+        не является весовым или товар не найден.
+        """
+        barcode = (barcode or '').strip()
+        if len(barcode) != 13 or not barcode.startswith('22') or not barcode.isdigit():
+            return None, None
+
+        product_code = barcode[2:7]   # XXXXX
+        weight_raw = barcode[7:12]     # WWWWW
+        try:
+            weight_kg = Decimal(weight_raw) / Decimal('1000')
+        except Exception:
+            return None, None
+
+        if weight_kg <= 0:
+            return None, None
+
+        products = cls.objects.filter(weight_barcode_prefix=product_code, is_active=True)
+        if company is not None:
+            products = products.filter(company=company)
+        product = products.first()
+        return product, weight_kg
+
+    @classmethod
     def find_by_barcode(cls, barcode, company=None):
         """Resolve a scanned barcode to a product.
 
         Matches an active product's own barcode first, then falls back to an
-        active package barcode. Returns a ``(product, package)`` tuple where
-        ``package`` is the matched :class:`ProductPackage` or ``None`` when the
-        product's own barcode matched. Returns ``(None, None)`` if nothing matches.
+        active package barcode, then tries to parse as a weight barcode
+        (EAN-13 format 22XXXXXWWWWWC used by electronic scales).
+
+        Returns a ``(product, package, weight_kg)`` tuple where:
+          - ``package`` is the matched :class:`ProductPackage` or ``None``
+          - ``weight_kg`` is a Decimal with the weight from a scale barcode, or ``None``
+        Returns ``(None, None, None)`` if nothing matches.
         """
         barcode = (barcode or '').strip()
         if not barcode:
-            return None, None
+            return None, None, None
 
         products = cls.objects.filter(barcode=barcode, is_active=True)
         if company is not None:
             products = products.filter(company=company)
         product = products.first()
         if product is not None:
-            return product, None
+            return product, None, None
 
         packages = ProductPackage.objects.filter(
             barcode=barcode,
@@ -136,9 +185,14 @@ class Product(models.Model):
             packages = packages.filter(product__company=company)
         package = packages.first()
         if package is not None:
-            return package.product, package
+            return package.product, package, None
 
-        return None, None
+        # Fall back to weight barcode (electronic scales EAN-13 format)
+        product, weight_kg = cls.parse_weight_barcode(barcode, company=company)
+        if product is not None:
+            return product, None, weight_kg
+
+        return None, None, None
 
     @property
     def margin(self):

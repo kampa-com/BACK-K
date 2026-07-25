@@ -1,4 +1,4 @@
-﻿from rest_framework import serializers
+from rest_framework import serializers
 from decimal import Decimal
 
 from django.db import transaction
@@ -96,7 +96,8 @@ class SaleItemSerializer(serializers.ModelSerializer):
             })
 
         if barcode:
-            barcode_product = Product.objects.filter(barcode=barcode, is_active=True).first()
+            from products.models import ProductPackage
+            barcode_product, _, weight_kg = Product.find_by_barcode(barcode)
             if not barcode_product:
                 raise serializers.ValidationError({
                     'product_barcode': 'Товар с таким штрих-кодом не найден.'
@@ -108,6 +109,10 @@ class SaleItemSerializer(serializers.ModelSerializer):
                 })
 
             product = barcode_product
+
+            # Auto-fill quantity from weight barcode (scales EAN-13 format 22XXXXXWWWWWC)
+            if weight_kg is not None and attrs.get('quantity') is None:
+                attrs['quantity'] = weight_kg
 
         if product and not product.is_active:
             raise serializers.ValidationError({
@@ -239,6 +244,7 @@ class SaleSerializer(serializers.ModelSerializer):
         )
         extra_kwargs = {
             'customer': {'required': False, 'allow_null': True},
+            'warehouse': {'required': False, 'allow_null': True},
         }
 
     def get_customer_name(self, obj):
@@ -267,20 +273,27 @@ class SaleSerializer(serializers.ModelSerializer):
         warehouse = attrs.get('warehouse', getattr(self.instance, 'warehouse', None))
         items_data = attrs.get('items')
 
+        if not warehouse:
+            if request and hasattr(request.user, 'company') and request.user.company:
+                from warehouses.models import Warehouse
+                company_wh = Warehouse.objects.filter(company=request.user.company, is_active=True).first()
+                if not company_wh:
+                    company_wh = Warehouse.objects.create(name="Основной склад", company=request.user.company, created_by=request.user)
+                warehouse = company_wh
+                attrs['warehouse'] = warehouse
+            elif not getattr(self.instance, 'warehouse_id', None):
+                raise serializers.ValidationError({'warehouse': 'Не найден склад компании.'})
+
         if sale_type == 'retail':
             attrs['customer'] = None
-            attrs['on_credit'] = False
+            attrs['on_credit'] = attrs.get('on_credit', False)
             attrs['delivery_responsible_type'] = 'pickup'
             attrs['assigned_agent'] = None
             retail_name = str(
                 attrs.get('retail_customer_name', getattr(self.instance, 'retail_customer_name', '')) or ''
             ).strip()
             if not retail_name:
-                # У кассы покупатель анонимный — не заставляем кассира выдумывать имя.
-                if request and getattr(request.user, 'is_cashier', False):
-                    attrs['retail_customer_name'] = 'Розничный покупатель'
-                else:
-                    raise serializers.ValidationError({'retail_customer_name': 'Для розничной продажи укажите имя клиента.'})
+                attrs['retail_customer_name'] = 'Розничный покупатель'
             if 'assigned_driver' in attrs:
                 attrs['assigned_driver'] = None
         elif not customer and request and request.method != 'PATCH':
@@ -357,10 +370,8 @@ class SaleSerializer(serializers.ModelSerializer):
 
             sale.calculate_total()
 
-            # Чек кассира завершается сразу: списываем склад и помечаем оплаченным,
-            # чтобы остаток за прилавком отражал реальность, а не висел черновиком.
-            if sale.cashier_id:
-                sale.settle_cash_sale(user)
+            # Продажа завершается сразу: списываем склад и устанавливаем статус completed
+            sale.complete_sale(user)
         return sale
 
     def update(self, instance, validated_data):
@@ -504,12 +515,7 @@ class SaleSerializer(serializers.ModelSerializer):
 
 
 class SaleStatusSerializer(serializers.Serializer):
-    status = serializers.ChoiceField(
-        choices=[
-            choice for choice in Sale.STATUS_CHOICES
-            if choice[0] not in Sale.FINAL_STATUSES
-        ]
-    )
+    status = serializers.ChoiceField(choices=Sale.STATUS_CHOICES)
 
 
 class SaleListSerializer(serializers.ModelSerializer):

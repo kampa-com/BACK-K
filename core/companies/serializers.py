@@ -17,18 +17,29 @@ class CompanySerializer(serializers.ModelSerializer):
     """Serializer for company"""
     created_by = UserListSerializer(read_only=True)
     members_count = serializers.SerializerMethodField()
+    mbank_qr_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Company
         fields = (
             'id', 'name', 'legal_name', 'inn', 'address', 'phone', 'email',
             'website', 'logo', 'description', 'is_active', 'created_at',
-            'updated_at', 'created_by', 'members_count'
+            'updated_at', 'created_by', 'members_count',
+            'mbank_phone', 'mbank_qr_url',
         )
         read_only_fields = ('id', 'created_at', 'updated_at')
 
     def get_members_count(self, obj):
         return obj.members.filter(is_active=True).count()
+
+    def get_mbank_qr_url(self, obj):
+        if not obj.mbank_phone:
+            return None
+        request = self.context.get('request')
+        url = f'/api/v1/companies/{obj.id}/mbank-qr/'
+        if request:
+            return request.build_absolute_uri(url)
+        return url
 
 
 class CompanyDetailSerializer(CompanySerializer):
@@ -45,7 +56,7 @@ class CompanyListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Company
-        fields = ('id', 'name', 'inn', 'phone', 'email', 'is_active', 'members_count')
+        fields = ('id', 'name', 'inn', 'phone', 'email', 'is_active', 'members_count', 'mbank_phone')
 
     def get_members_count(self, obj):
         return obj.members.filter(is_active=True).count()

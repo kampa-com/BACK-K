@@ -3,7 +3,6 @@ from django.db import models, transaction
 from django.db.models import Sum
 
 
-
 class Cashbox(models.Model):
     """Cashbox or bank account."""
     TYPE_CHOICES = [
@@ -48,6 +47,189 @@ class Cashbox(models.Model):
         return self.balance
 
 
+class CashShift(models.Model):
+    """Кассовая смена (POS Shift)."""
+
+    STATUS_CHOICES = [
+        ('open', 'Открыта'),
+        ('closed', 'Закрыта'),
+    ]
+
+    cashbox = models.ForeignKey(
+        Cashbox,
+        on_delete=models.PROTECT,
+        related_name='shifts',
+        verbose_name='Касса'
+    )
+    company = models.ForeignKey(
+        'companies.Company',
+        on_delete=models.CASCADE,
+        related_name='cash_shifts',
+        verbose_name='Компания'
+    )
+    cashier = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='cash_shifts',
+        verbose_name='Кассир'
+    )
+    status = models.CharField('Статус', max_length=10, choices=STATUS_CHOICES, default='open')
+
+    # Деньги при открытии
+    opening_amount = models.DecimalField(
+        'Начальная сумма (разменный фонд)', max_digits=12, decimal_places=2, default=0
+    )
+    opening_note = models.TextField('Заметка при открытии', blank=True)
+
+    # Деньги при закрытии
+    closing_amount_expected = models.DecimalField(
+        'Ожидаемая сумма в ящике', max_digits=12, decimal_places=2, default=0
+    )
+    closing_amount_actual = models.DecimalField(
+        'Фактическая сумма в ящике', max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    discrepancy = models.DecimalField(
+        'Расхождение (actual - expected)', max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    closing_note = models.TextField('Заметка при закрытии', blank=True)
+
+    opened_at = models.DateTimeField('Дата открытия', auto_now_add=True)
+    closed_at = models.DateTimeField('Дата закрытия', null=True, blank=True)
+
+    class Meta:
+        verbose_name = 'Кассовая смена'
+        verbose_name_plural = 'Кассовые смены'
+        ordering = ['-opened_at']
+
+    def __str__(self):
+        return f'Смена #{self.pk} — {self.cashier.get_full_name()} ({self.cashbox.name})'
+
+    def calculate_expected_closing(self):
+        """Рассчитать ожидаемую сумму наличности в ящике на конец смены."""
+        # Начальный остаток
+        expected = self.opening_amount
+
+        # Наличные продажи в рамках смены
+        cash_sales_total = (
+            self.payments.filter(method='cash', direction='in')
+            .aggregate(total=Sum('amount'))['total'] or 0
+        )
+        expected += cash_sales_total
+
+        # Внесения (deposit) в этой смене
+        deposits = (
+            self.cash_operations.filter(operation_type='deposit')
+            .aggregate(total=Sum('amount'))['total'] or 0
+        )
+        expected += deposits
+
+        # Выемки (withdrawal) из этой смены
+        withdrawals = (
+            self.cash_operations.filter(operation_type='withdrawal')
+            .aggregate(total=Sum('amount'))['total'] or 0
+        )
+        expected -= withdrawals
+
+        self.closing_amount_expected = expected
+        self.save(update_fields=['closing_amount_expected'])
+        return expected
+
+    def close(self, actual_amount, closing_note='', user=None):
+        """Закрыть смену и записать результаты сверки."""
+        from django.utils import timezone
+        from django.core.exceptions import ValidationError
+
+        if self.status == 'closed':
+            raise ValidationError('Смена уже закрыта.')
+
+        self.calculate_expected_closing()
+        self.closing_amount_actual = actual_amount
+        self.discrepancy = actual_amount - self.closing_amount_expected
+        self.closing_note = closing_note
+        self.status = 'closed'
+        self.closed_at = timezone.now()
+        self.save(update_fields=[
+            'closing_amount_actual', 'closing_amount_expected',
+            'discrepancy', 'closing_note', 'status', 'closed_at',
+        ])
+
+
+class CashOperation(models.Model):
+    """Внесение или Выемка (инкассация) наличных в течение смены."""
+
+    OPERATION_TYPE_CHOICES = [
+        ('deposit', 'Внесение (разменная монета)'),
+        ('withdrawal', 'Выемка / Инкассация'),
+    ]
+
+    shift = models.ForeignKey(
+        CashShift,
+        on_delete=models.PROTECT,
+        related_name='cash_operations',
+        verbose_name='Кассовая смена'
+    )
+    cashbox = models.ForeignKey(
+        Cashbox,
+        on_delete=models.PROTECT,
+        related_name='cash_operations',
+        verbose_name='Касса'
+    )
+    company = models.ForeignKey(
+        'companies.Company',
+        on_delete=models.CASCADE,
+        related_name='cash_operations',
+        verbose_name='Компания'
+    )
+    operation_type = models.CharField(
+        'Тип операции', max_length=20, choices=OPERATION_TYPE_CHOICES
+    )
+    amount = models.DecimalField('Сумма', max_digits=12, decimal_places=2)
+    note = models.TextField('Комментарий', blank=True)
+    created_at = models.DateTimeField('Дата операции', auto_now_add=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='cash_operations',
+        verbose_name='Создатель'
+    )
+
+    class Meta:
+        verbose_name = 'Кассовая операция'
+        verbose_name_plural = 'Кассовые операции'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.get_operation_type_display()} {self.amount} — {self.cashbox.name}'
+
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            # Внесение увеличивает баланс (direction=in), выемка уменьшает (direction=out)
+            direction = 'in' if self.operation_type == 'deposit' else 'out'
+            FinanceTransaction.objects.update_or_create(
+                source_type='cash_operation',
+                source_id=self.id,
+                defaults={
+                    'cashbox': self.cashbox,
+                    'company': self.company,
+                    'date': self.created_at.date() if self.created_at else __import__('django.utils.timezone', fromlist=['timezone']).timezone.now().date(),
+                    'direction': direction,
+                    'amount': self.amount,
+                    'note': self.note or self.get_operation_type_display(),
+                    'created_by': self.created_by,
+                }
+            )
+            self.cashbox.recalculate_balance()
+
+    def delete(self, *args, **kwargs):
+        cashbox = self.cashbox
+        with transaction.atomic():
+            FinanceTransaction.objects.filter(source_type='cash_operation', source_id=self.id).delete()
+            super().delete(*args, **kwargs)
+            cashbox.recalculate_balance()
+
+
 class Payment(models.Model):
     """Payment against sale or purchase."""
     DIRECTION_CHOICES = [
@@ -56,8 +238,12 @@ class Payment(models.Model):
     ]
     METHOD_CHOICES = [
         ('cash', 'Наличные'),
+        ('qr_kaspi', 'QR Kaspi'),
+        ('qr_mbank', 'QR MBank'),
+        ('card_visa', 'Карта Visa/MC'),
+        ('elcart', 'Элкарт'),
         ('bank_transfer', 'Банковский перевод'),
-        ('card', 'Карта'),
+        ('card', 'Карта (общий)'),
         ('other', 'Другое'),
     ]
 
@@ -93,6 +279,15 @@ class Payment(models.Model):
         related_name='payments',
         verbose_name='Закупка'
     )
+    # Привязка к кассовой смене (заполняется при розничной оплате через POS)
+    shift = models.ForeignKey(
+        CashShift,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='payments',
+        verbose_name='Кассовая смена'
+    )
     note = models.TextField('Примечание', blank=True)
     created_at = models.DateTimeField('Дата создания', auto_now_add=True)
     updated_at = models.DateTimeField('Дата обновления', auto_now=True)
@@ -115,8 +310,8 @@ class Payment(models.Model):
     def clean(self):
         from django.core.exceptions import ValidationError
 
-        if bool(self.sale) == bool(self.purchase):
-            raise ValidationError('Платеж должен быть привязан либо к продаже, либо к закупке')
+        if self.sale and self.purchase:
+            raise ValidationError('Платеж нельзя одновременно привязывать и к продаже, и к закупке')
 
         if self.amount <= 0:
             raise ValidationError({'amount': 'Сумма платежа должна быть больше нуля'})
@@ -127,11 +322,13 @@ class Payment(models.Model):
         if self.purchase and self.direction != 'out':
             raise ValidationError({'direction': 'Для закупки допустим только расход'})
 
+        if not self.sale and not self.purchase and not self.note.strip():
+            raise ValidationError({'note': 'Для прочего дохода или расхода укажите комментарий.'})
+
     def save(self, *args, **kwargs):
         self.full_clean()
 
-        # Компания платежа — компания его кассы: деньги не могут принадлежать
-        # одному арендатору, а лежать в кассе другого.
+        # Компания платежа — компания его кассы
         if not self.company_id and self.cashbox_id:
             self.company_id = self.cashbox.company_id
 
@@ -179,24 +376,6 @@ class Payment(models.Model):
             self.sale.recalculate_paid_amount()
         if self.purchase:
             self.purchase.recalculate_paid_amount()
-
-    def clean(self):
-        from django.core.exceptions import ValidationError
-
-        if self.sale and self.purchase:
-            raise ValidationError('Платеж нельзя одновременно привязывать и к продаже, и к закупке')
-
-        if self.amount <= 0:
-            raise ValidationError({'amount': 'Сумма платежа должна быть больше нуля'})
-
-        if self.sale and self.direction != 'in':
-            raise ValidationError({'direction': 'Для продажи допустим только приход'})
-
-        if self.purchase and self.direction != 'out':
-            raise ValidationError({'direction': 'Для закупки допустим только расход'})
-
-        if not self.sale and not self.purchase and not self.note.strip():
-            raise ValidationError({'note': 'Для прочего дохода или расхода укажите комментарий.'})
 
     @property
     def payment_scope(self):
@@ -256,19 +435,6 @@ class FinanceTransaction(models.Model):
 
     def __str__(self):
         return f'{self.get_direction_display()} {self.amount} ({self.cashbox.name})'
-
-    @classmethod
-    def sync_from_payment(cls, payment):
-        defaults = {
-            'cashbox': payment.cashbox,
-            'company': payment.company,
-            'date': payment.date,
-            'direction': payment.direction,
-            'amount': payment.amount,
-            'note': payment.note,
-            'created_by': payment.created_by,
-        }
-        cls.objects.update_or_create(payment=payment, defaults=defaults)
 
     @classmethod
     def sync_from_payment(cls, payment):
@@ -385,7 +551,6 @@ class EmployeeSalary(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
 
-        # Компания зарплаты — компания кассы, из которой её платят.
         if not self.company_id and self.cashbox_id:
             self.company_id = self.cashbox.company_id
 

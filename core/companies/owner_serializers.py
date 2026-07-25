@@ -26,7 +26,8 @@ class TenantListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Company
         fields = (
-            'id', 'name', 'legal_name', 'inn', 'phone', 'email', 'is_active',
+            'id', 'name', 'legal_name', 'inn', 'phone', 'email', 'address', 'website',
+            'description', 'support_notes', 'is_active',
             'created_at', 'staff_count', 'products_count', 'sales_count',
             'revenue', 'last_sale_at', 'owner',
         )
@@ -45,16 +46,12 @@ class TenantListSerializer(serializers.ModelSerializer):
             'id': owner.id,
             'full_name': owner.get_full_name(),
             'email': owner.email,
+            'phone': owner.phone,
         }
 
 
 class TenantCreateSerializer(serializers.Serializer):
-    """Завести компанию вместе с её владельцем — одной операцией.
-
-    Саморегистрации в сервисе нет: клиент приходит с заявкой, и аккаунт ему
-    создаёт владелец сервиса. Компания без владельца бесполезна (в неё некому
-    войти), поэтому создаём их вместе и в одной транзакции.
-    """
+    """Завести компанию вместе с её владельцем — одной операцией."""
 
     name = serializers.CharField(max_length=255)
     legal_name = serializers.CharField(max_length=255, required=False, allow_blank=True)
@@ -62,6 +59,7 @@ class TenantCreateSerializer(serializers.Serializer):
     address = serializers.CharField(required=False, allow_blank=True)
     phone = serializers.CharField(max_length=20, required=False, allow_blank=True)
     email = serializers.EmailField(required=False, allow_blank=True)
+    support_notes = serializers.CharField(required=False, allow_blank=True, default='')
 
     owner_email = serializers.EmailField()
     owner_first_name = serializers.CharField(max_length=150)
@@ -89,6 +87,7 @@ class TenantCreateSerializer(serializers.Serializer):
                 address=validated_data.get('address', ''),
                 phone=validated_data.get('phone', ''),
                 email=validated_data.get('email', ''),
+                support_notes=validated_data.get('support_notes', ''),
                 is_active=True,
                 created_by=request.user,
             )
@@ -99,10 +98,46 @@ class TenantCreateSerializer(serializers.Serializer):
                 first_name=validated_data['owner_first_name'],
                 last_name=validated_data.get('owner_last_name', ''),
                 phone=validated_data.get('owner_phone', ''),
-                # Владелец компании администрирует её изнутри, но сервисом не владеет.
                 role='company_admin',
                 company=company,
             )
             CompanyMember.objects.create(company=company, user=owner, role='owner')
 
         return company
+
+
+class TenantUserSerializer(serializers.ModelSerializer):
+    """Информация о пользователе компании для SuperAdmin."""
+
+    role_display = serializers.CharField(source='get_role_display', read_only=True)
+    full_name = serializers.CharField(source='get_full_name', read_only=True)
+
+    class Meta:
+        model = User
+        fields = (
+            'id', 'email', 'first_name', 'last_name', 'full_name', 'phone',
+            'role', 'role_display', 'is_active', 'last_login', 'date_joined',
+        )
+
+
+class TenantResetPasswordSerializer(serializers.Serializer):
+    """Сброс/смена пароля сотрудника компании владельцем сервиса."""
+
+    user_id = serializers.IntegerField()
+    new_password = serializers.CharField(min_length=6)
+
+    def validate_new_password(self, value):
+        password_validation.validate_password(value)
+        return value
+
+
+class TenantSupportNotesSerializer(serializers.Serializer):
+    """Обновление заметок техподдержки компании."""
+
+    support_notes = serializers.CharField(allow_blank=True)
+
+
+class TenantImpersonateSerializer(serializers.Serializer):
+    """Вход под учетной записью клиента для техподдержки."""
+
+    user_id = serializers.IntegerField()

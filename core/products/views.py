@@ -250,7 +250,7 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        product, package = Product.find_by_barcode(barcode)
+        product, package, weight_kg = Product.find_by_barcode(barcode)
         if not product:
             # Not in the catalog — ask the external barcode databases for the name so
             # the operator can create the card without typing it. The 404 status and
@@ -275,7 +275,7 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if warehouse_id:
             stocks = stocks.filter(warehouse_id=warehouse_id)
 
-        data['matched'] = 'package' if package else 'product'
+        data['matched'] = 'product' if not package and not weight_kg else ('package' if package else 'weight')
         data['matched_barcode'] = barcode
         data['matched_package'] = (
             {
@@ -287,6 +287,8 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             if package
             else None
         )
+        data['is_weight_barcode'] = weight_kg is not None
+        data['weight_kg'] = str(weight_kg) if weight_kg is not None else None
         data['total_stock'] = product.stocks.aggregate(total=Sum('quantity'))['total'] or 0
         data['stock_by_warehouse'] = [
             {

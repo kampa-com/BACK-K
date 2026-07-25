@@ -13,8 +13,16 @@ class Company(models.Model):
     website = models.URLField('Веб-сайт', blank=True)
     logo = models.ImageField('Логотип', upload_to='companies/logos/', blank=True, null=True)
 
+    # MBank / Юмоны QR-оплата
+    mbank_phone = models.CharField(
+        'Номер MBank для QR-оплаты',
+        max_length=20,
+        blank=True,
+        help_text='Номер телефона владельца в формате +996XXXXXXXXX — на этот номер будет генерироваться QR-код для оплаты.',
+    )
     # Metadata
     description = models.TextField('Описание', blank=True)
+    support_notes = models.TextField('Заметки техподдержки', blank=True)
     is_active = models.BooleanField('Активна', default=True)
     created_at = models.DateTimeField('Дата создания', auto_now_add=True)
     updated_at = models.DateTimeField('Дата обновления', auto_now=True)

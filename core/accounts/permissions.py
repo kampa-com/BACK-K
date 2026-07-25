@@ -163,6 +163,7 @@ class IsAccountantOrAgentReadOnly(permissions.BasePermission):
         'manager',
         'accountant',
         'agent',
+        'cashier',
     }
     writable_roles = {
         'super_admin',

@@ -164,7 +164,7 @@ class StockScanSerializer(serializers.Serializer):
     def validate(self, attrs):
         from products.models import Product
 
-        product, package = Product.find_by_barcode(attrs['barcode'])
+        product, package, _weight_kg = Product.find_by_barcode(attrs['barcode'])
         if product is None:
             raise serializers.ValidationError(
                 {'barcode': 'Товар с таким штрих-кодом не найден.'}

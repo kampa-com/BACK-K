@@ -14,6 +14,7 @@ from utils.tenancy import CompanyScopedMixin
 
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
 from sales.stock import InsufficientStockError
+from sales.printing import send_sale_receipt_to_printer_async
 from sales.serializers import (
     SaleSerializer,
     SaleListSerializer,
@@ -28,6 +29,7 @@ from sales.serializers import (
     SaleStatusSerializer,
     validate_sale_stock_availability,
 )
+from finance.serializers import SaleMixedPaySerializer
 from accounts.permissions import IsLogisticsStaff, IsManagerOrAgent, IsSalesStaff
 
 
@@ -84,16 +86,8 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 Q(created_by=self.request.user) |
                 Q(delivery_responsible_type='agent', assigned_agent=self.request.user)
             ).distinct()
-        # Кассир работает со своей кассой: чужие чеки и оптовые сделки его не касаются.
         if self.request.user.is_cashier:
             return queryset.filter(cashier=self.request.user)
-        queryset = queryset.exclude(
-            created_by__role='agent',
-            status='draft',
-            submitted_to_admin_at__isnull=True,
-        )
-        if self.request.user.role == 'warehouse_worker':
-            return queryset.filter(status='confirmed')
         return queryset
 
     def _apply_sale_search_filters(self, queryset, request):
@@ -164,19 +158,8 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def _can_warehouse_edit_sale(self, request, sale):
         return (
             request.user.role == 'warehouse_worker'
-            and sale.status == 'confirmed'
-            and not sale.is_stock_written_off
+            and sale.status in {'completed', 'confirmed'}
         )
-
-    def update(self, request, *args, **kwargs):
-        if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Изменять продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
-        return super().update(request, *args, **kwargs)
-
-    def partial_update(self, request, *args, **kwargs):
-        if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Изменять продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
-        return super().partial_update(request, *args, **kwargs)
 
     def create(self, request, *args, **kwargs):
         if request.user.role not in SALE_CREATE_ROLES:
@@ -185,28 +168,20 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
         try:
-            return super().create(request, *args, **kwargs)
+            response = super().create(request, *args, **kwargs)
+            if response.status_code == status.HTTP_201_CREATED and isinstance(response.data, dict) and 'id' in response.data:
+                sale_id = response.data['id']
+                transaction.on_commit(lambda: send_sale_receipt_to_printer_async(sale_id))
+            return response
         except InsufficientStockError as exc:
             return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
         except DRFValidationError as exc:
             return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
 
     def update(self, request, *args, **kwargs):
-        if request.user.role not in MANAGER_ROLES:
-            sale = self.get_object()
-            if (
-                request.user.role == 'agent'
-                and sale.created_by_id == request.user.id
-                and sale.status == 'draft'
-                and sale.submitted_to_admin_at is None
-            ) or self._can_warehouse_edit_sale(request, sale):
-                try:
-                    return super().update(request, *args, **kwargs)
-                except InsufficientStockError as exc:
-                    return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
-                except DRFValidationError as exc:
-                    return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
-            return Response({'detail': 'РР·РјРµРЅСЏС‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+        sale = self.get_object()
+        if request.user.role not in MANAGER_ROLES and sale.created_by_id != request.user.id and not self._can_warehouse_edit_sale(request, sale):
+            return Response({'detail': 'Изменять продажу может только менеджер или её создатель.'}, status=status.HTTP_403_FORBIDDEN)
         try:
             return super().update(request, *args, **kwargs)
         except InsufficientStockError as exc:
@@ -215,21 +190,9 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
 
     def partial_update(self, request, *args, **kwargs):
-        if request.user.role not in MANAGER_ROLES:
-            sale = self.get_object()
-            if (
-                request.user.role == 'agent'
-                and sale.created_by_id == request.user.id
-                and sale.status == 'draft'
-                and sale.submitted_to_admin_at is None
-            ) or self._can_warehouse_edit_sale(request, sale):
-                try:
-                    return super().partial_update(request, *args, **kwargs)
-                except InsufficientStockError as exc:
-                    return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
-                except DRFValidationError as exc:
-                    return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
-            return Response({'detail': 'РР·РјРµРЅСЏС‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+        sale = self.get_object()
+        if request.user.role not in MANAGER_ROLES and sale.created_by_id != request.user.id and not self._can_warehouse_edit_sale(request, sale):
+            return Response({'detail': 'Изменять продажу может только менеджер или её создатель.'}, status=status.HTTP_403_FORBIDDEN)
         try:
             return super().partial_update(request, *args, **kwargs)
         except InsufficientStockError as exc:
@@ -238,22 +201,9 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             return Response(self._normalize_validation_error(exc), status=status.HTTP_400_BAD_REQUEST)
 
     def destroy(self, request, *args, **kwargs):
-        if request.user.role not in MANAGER_ROLES:
-            sale = self.get_object()
-            if (
-                request.user.role == 'agent'
-                and sale.created_by_id == request.user.id
-                and sale.status == 'draft'
-                and sale.submitted_to_admin_at is None
-            ):
-                return super().destroy(request, *args, **kwargs)
-            return Response({'detail': 'РЈРґР°Р»СЏС‚СЊ РїСЂРѕРґР°Р¶Рё РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
         sale = self.get_object()
-        if sale.status in Sale.FINAL_STATUSES:
-            return Response(
-                {'detail': 'Нельзя удалить продажу с финальным статусом.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        if request.user.role not in MANAGER_ROLES and sale.created_by_id != request.user.id:
+            return Response({'detail': 'Удалять продажу может только менеджер или её создатель.'}, status=status.HTTP_403_FORBIDDEN)
         try:
             sale.cancel(request.user)
             sale.delete()
@@ -293,10 +243,7 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if request.user.role not in DELIVERY_ROLES and request.user.role not in MANAGER_ROLES:
             return Response({'detail': 'Список доставок доступен только агенту или менеджеру.'}, status=status.HTTP_403_FORBIDDEN)
         queryset = self.get_queryset()
-        if request.user.role in DELIVERY_ROLES:
-            queryset = queryset.filter(status__in=['shipped', 'delivered', 'payment_pending', 'payment_rejected'])
-        else:
-            queryset = queryset.filter(status__in=['shipped', 'delivered', 'payment_pending'])
+        queryset = queryset.filter(status='completed')
         queryset = self._apply_sale_search_filters(queryset, request)
         delivery_status = request.query_params.get('delivery_status')
         if delivery_status:
@@ -334,8 +281,8 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def update_delivery_status(self, request, pk=None):
         """Assigned agent or manager marks whether goods reached the customer."""
         sale = self.get_object()
-        if sale.status != 'shipped':
-            return Response({'detail': 'Статус доставки можно отметить только после выгрузки товара со склада.'}, status=status.HTTP_400_BAD_REQUEST)
+        if sale.status not in {'completed', 'shipped'}:
+            return Response({'detail': 'Статус доставки можно отметить только для проведенной продажи.'}, status=status.HTTP_400_BAD_REQUEST)
         if request.user.role == 'agent' and sale.assigned_agent_id != request.user.id:
             return Response({'detail': 'Эта продажа не назначена текущему агенту.'}, status=status.HTTP_403_FORBIDDEN)
         if request.user.role not in DELIVERY_ROLES and request.user.role not in MANAGER_ROLES:
@@ -352,7 +299,7 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         sale.delivery_checked_at = timezone.now()
         sale.delivery_confirmed_by = request.user
         sale.delivered_at = timezone.now() if delivery_status == 'delivered' else None
-        if delivery_status == 'delivered':
+        if delivery_status == 'delivered' and sale.status != 'completed':
             sale.status = 'delivered'
         sale.save(update_fields=[
             'status',
@@ -375,60 +322,15 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def confirm(self, request, pk=None):
-        """Confirm sale and send it to warehouse queue."""
+        """Confirm action for backwards compatibility - sale is already completed."""
         sale = self.get_object()
+        return Response({'detail': 'Продажа проведена', 'status': sale.status})
 
-        if sale.status != 'draft':
-            return Response(
-                {'detail': 'Можно подтвердить только черновик'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        if request.user.role == 'agent':
-            if sale.created_by_id != request.user.id and sale.assigned_agent_id != request.user.id:
-                return Response({'detail': 'Можно отправить только свой черновик.'}, status=status.HTTP_403_FORBIDDEN)
-            if sale.submitted_to_admin_at is not None:
-                return Response({'detail': 'Этот черновик уже отправлен админу.'}, status=status.HTTP_400_BAD_REQUEST)
-
-            sale.submitted_to_admin_at = timezone.now()
-            sale.save(update_fields=['submitted_to_admin_at'])
-            return Response({
-                'detail': 'Черновик отправлен админу.',
-                'status': sale.status,
-                'submitted_to_admin_at': sale.submitted_to_admin_at,
-            })
-
-        if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'Подтверждать продажи может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
-
-        try:
-            validate_sale_stock_availability(
-                sale.warehouse,
-                [{'product': item.product, 'quantity': item.quantity} for item in sale.items.select_related('product')],
-            )
-        except InsufficientStockError as exc:
-            return Response(exc.as_response_data(), status=status.HTTP_400_BAD_REQUEST)
-        except (ValidationError, DRFValidationError) as exc:
-            detail = exc.message_dict if hasattr(exc, 'message_dict') else getattr(exc, 'detail', exc.args)
-            return Response(detail, status=status.HTTP_400_BAD_REQUEST)
-
-        sale.status = 'confirmed'
-        sale.save(update_fields=['status'])
-
-        return Response({'detail': 'Продажа подтверждена и отправлена на склад', 'status': sale.status})
     @action(detail=True, methods=['post'])
     def unload(self, request, pk=None):
-        """Warehouse unloads goods and writes them off stock."""
-        return self._safe_unload_sale(request, pk)
-        if request.user.role not in WAREHOUSE_ROLES:
-            return Response({'detail': 'Выгрузить товар может только склад или менеджер.'}, status=status.HTTP_403_FORBIDDEN)
-
+        """Unload action for backwards compatibility - stock is already written off."""
         sale = self.get_object()
-        if sale.status != 'confirmed':
-            return Response({'detail': 'Выгрузить можно только подтвержденную продажу.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        from django.utils import timezone
-        from warehouses.models import Stock, StockMovement
+        return Response({'detail': 'Продажа выгружена со склада', 'status': sale.status})
 
         required_by_product = {}
         items_by_product = {}
@@ -572,10 +474,10 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def mark_paid(self, request, pk=None):
-        """Delivery responsible marks sale as paid and sends it to admin review."""
+        """Delivery responsible marks sale as paid and completes it."""
         sale = self.get_object()
-        if sale.status not in {'delivered', 'payment_rejected'}:
-            return Response({'detail': 'Отметить оплату можно только после доставки или самовывоза.'}, status=status.HTTP_400_BAD_REQUEST)
+        if sale.status not in {'completed', 'delivered', 'payment_rejected'}:
+            return Response({'detail': 'Отметить оплату можно только для проведенной продажи.'}, status=status.HTTP_400_BAD_REQUEST)
         if sale.delivery_responsible_type == 'agent' and request.user.role == 'agent' and sale.assigned_agent_id != request.user.id:
             return Response({'detail': 'Эта продажа не назначена текущему агенту.'}, status=status.HTTP_403_FORBIDDEN)
         if request.user.role not in DELIVERY_ROLES and request.user.role not in MANAGER_ROLES and request.user.role != 'warehouse_worker':
@@ -588,12 +490,26 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if marked_amount > sale.total_amount:
             return Response({'amount': 'Сумма оплаты не может быть больше суммы продажи.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        sale.status = 'payment_pending'
-        sale.payment_marked_at = timezone.now()
+        now = timezone.now()
+        sale.status = 'completed'
+        sale.paid_amount = marked_amount
+        sale.payment_marked_at = now
         sale.payment_marked_amount = marked_amount
         sale.payment_marked_by = request.user
+        sale.payment_reviewed_at = now
+        sale.payment_reviewed_by = request.user
         sale.payment_rejection_note = ''
-        sale.save(update_fields=['status', 'payment_marked_at', 'payment_marked_amount', 'payment_marked_by', 'payment_rejection_note', 'updated_at'])
+        sale.save(update_fields=[
+            'status',
+            'paid_amount',
+            'payment_marked_at',
+            'payment_marked_amount',
+            'payment_marked_by',
+            'payment_reviewed_at',
+            'payment_reviewed_by',
+            'payment_rejection_note',
+            'updated_at',
+        ])
         return Response(SaleSerializer(sale, context={'request': request}).data)
 
     @action(detail=True, methods=['post'])
@@ -690,6 +606,98 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         expenses = apply_search(expenses, request, ['note'])
         expenses = apply_ordering(expenses, request, ['date', 'amount', 'created_at'], ['-date', '-created_at'])
         return paginate_response(request, expenses, SaleExpenseSerializer, context={'request': request})
+
+    @action(detail=True, methods=['post'])
+    def pay(self, request, pk=None):
+        """
+        Принять оплату чека одним или несколькими способами (Mixed Payment).
+
+        Тело запроса:
+        {
+            "payments": [
+                {"method": "cash",     "cashbox": 1, "amount": "500.00"},
+                {"method": "qr_kaspi", "cashbox": 2, "amount": "1000.00"}
+            ],
+            "complete_sale": true,
+            "shift": 3  (необязательно — ID открытой кассовой смены)
+        }
+        """
+        PAY_ROLES = {'super_admin', 'company_admin', 'manager', 'cashier', 'accountant'}
+        if request.user.role not in PAY_ROLES:
+            return Response(
+                {'detail': 'У вас недостаточно прав для регистрации оплаты.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        sale = self.get_object()
+
+        if sale.status == 'cancelled':
+            return Response(
+                {'detail': 'Нельзя принять оплату по отменённой продаже.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer = SaleMixedPaySerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+
+        payment_lines = serializer.validated_data['payments']
+        do_complete = serializer.validated_data.get('complete_sale', True)
+        shift = serializer.validated_data.get('shift')
+
+        # Суммарная оплата
+        total_paying = sum(p['amount'] for p in payment_lines)
+        remaining = sale.total_amount - sale.paid_amount
+
+        if total_paying > remaining:
+            return Response(
+                {
+                    'detail': (
+                        f'Сумма оплаты ({total_paying}) превышает остаток долга ({remaining}). '
+                        f'Итог чека: {sale.total_amount}, уже оплачено: {sale.paid_amount}.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        from finance.models import Payment as FinPayment
+        created_payments = []
+
+        with transaction.atomic():
+            for line in payment_lines:
+                p = FinPayment.objects.create(
+                    date=timezone.now().date(),
+                    company=sale.company,
+                    cashbox=line['cashbox'],
+                    direction='in',
+                    method=line['method'],
+                    amount=line['amount'],
+                    sale=sale,
+                    shift=shift,
+                    note=f'Оплата чека {sale.number}',
+                    created_by=request.user,
+                )
+                created_payments.append(p)
+
+            sale.refresh_from_db()
+
+            if do_complete and sale.paid_amount >= sale.total_amount:
+                try:
+                    sale.complete_sale(user=request.user)
+                except (ValidationError, Exception) as exc:
+                    raise DRFValidationError({'detail': str(exc)})
+
+                try:
+                    send_sale_receipt_to_printer_async(sale)
+                except Exception:
+                    pass
+
+        sale.refresh_from_db()
+        from sales.serializers import SaleSerializer as SS
+        return Response({
+            'detail': f'Принято {len(created_payments)} платёж(а/ей) на сумму {total_paying}.',
+            'sale': SS(sale, context={'request': request}).data,
+        })
+
 
 
 class SaleExpenseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):

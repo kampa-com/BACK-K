@@ -134,6 +134,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'effective_price_type',
             'margin',
             'min_stock',
+            'weight_barcode_prefix',
             'image',
             'is_active',
             'created_at',
@@ -390,7 +391,7 @@ class BarcodeReceiveSerializer(serializers.Serializer):
             raise serializers.ValidationError({'warehouse': 'Склад не найден.'}) from exc
         attrs['warehouse_obj'] = warehouse
 
-        product, package = Product.find_by_barcode(attrs['barcode'])
+        product, package, _weight_kg = Product.find_by_barcode(attrs['barcode'])
         attrs['product'] = product
         attrs['package'] = package
 

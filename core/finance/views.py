@@ -1,8 +1,12 @@
 from rest_framework import viewsets, filters, status
+from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
+from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 
 from accounts.permissions import IsAccountant, IsAccountantOrAgentReadOnly, IsNotCashier
 from finance.filters import (
@@ -11,20 +15,29 @@ from finance.filters import (
     FinanceTransactionFilter,
     PaymentFilter,
 )
-from finance.models import Cashbox, EmployeeSalary, Payment, FinanceTransaction
+from finance.models import (
+    Cashbox, CashOperation, CashShift,
+    EmployeeSalary, Payment, FinanceTransaction,
+)
 from finance.serializers import (
     CashboxSerializer,
     CashboxListSerializer,
+    CashOperationSerializer,
+    CashShiftSerializer,
+    CashShiftListSerializer,
+    CloseShiftSerializer,
     EmployeeSalarySerializer,
     EmployeeSalaryListSerializer,
     ManualExpenseListSerializer,
     ManualExpenseSerializer,
+    OpenShiftSerializer,
     PaymentSerializer,
     PaymentListSerializer,
     FinanceTransactionSerializer,
 )
+from finance.shift_report import build_shift_report
 from sales.models import Sale
-from utils.api import StandardResultsSetPagination
+from utils.api import StandardResultsSetPagination, paginate_response
 from utils.tenancy import CompanyScopedMixin
 
 
@@ -50,6 +63,152 @@ class CashboxViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         return Cashbox.objects.all()
 
+
+# ─── Кассовые Смены ────────────────────────────────────────────────────────────
+
+class CashShiftViewSet(CompanyScopedMixin, viewsets.GenericViewSet):
+    """Управление кассовыми сменами (POS Shift Management)."""
+    queryset = CashShift.objects.all()
+    permission_classes = [IsAuthenticated]
+    serializer_class = CashShiftSerializer
+    pagination_class = StandardResultsSetPagination
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
+    filterset_fields = ['cashbox', 'cashier', 'status']
+    ordering_fields = ['opened_at', 'closed_at']
+    ordering = ['-opened_at']
+
+    def get_queryset(self):
+        qs = CashShift.objects.select_related('cashbox', 'cashier', 'company')
+        user = self.request.user
+        # Кассир видит только свои смены, менеджеры/адмы — все
+        if user.role == 'cashier':
+            return qs.filter(cashier=user)
+        return qs
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        return paginate_response(
+            request, queryset, CashShiftListSerializer, context={'request': request}
+        )
+
+    def retrieve(self, request, *args, **kwargs):
+        shift = self.get_object()
+        return Response(CashShiftSerializer(shift).data)
+
+    @action(detail=False, methods=['post'])
+    def open(self, request):
+        """Открыть новую кассовую смену."""
+        serializer = OpenShiftSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+
+        cashbox = serializer.validated_data['cashbox']
+        company = request.user.company
+
+        # Проверяем, нет ли уже открытой смены у этого кассира на этой кассе
+        existing = CashShift.objects.filter(
+            cashier=request.user,
+            cashbox=cashbox,
+            status='open',
+        ).first()
+        if existing:
+            return Response(
+                {'detail': f'У вас уже есть открытая смена #{existing.id} на кассе «{cashbox.name}».'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        shift = CashShift.objects.create(
+            cashbox=cashbox,
+            company=company,
+            cashier=request.user,
+            status='open',
+            opening_amount=serializer.validated_data.get('opening_amount', 0),
+            opening_note=serializer.validated_data.get('opening_note', ''),
+        )
+        return Response(CashShiftSerializer(shift).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def close(self, request, pk=None):
+        """Закрыть кассовую смену (Z-отчёт)."""
+        shift = self.get_object()
+
+        if shift.status == 'closed':
+            return Response(
+                {'detail': 'Смена уже закрыта.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Кассир может закрывать только свою смену; менеджер/админ — любую
+        if request.user.role == 'cashier' and shift.cashier != request.user:
+            return Response(
+                {'detail': 'Вы можете закрывать только свою смену.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = CloseShiftSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            shift.close(
+                actual_amount=serializer.validated_data['closing_amount_actual'],
+                closing_note=serializer.validated_data.get('closing_note', ''),
+                user=request.user,
+            )
+        except ValidationError as e:
+            return Response({'detail': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        report = build_shift_report(shift)
+        return Response({'shift': CashShiftSerializer(shift).data, 'z_report': report})
+
+    @action(detail=True, methods=['get'])
+    def x_report(self, request, pk=None):
+        """X-отчёт: промежуточная сводка текущей смены (смена НЕ закрывается)."""
+        shift = self.get_object()
+        shift.calculate_expected_closing()
+        report = build_shift_report(shift)
+        return Response(report)
+
+    @action(detail=False, methods=['get'])
+    def current(self, request):
+        """Текущая открытая смена кассира."""
+        cashbox_id = request.query_params.get('cashbox')
+        qs = CashShift.objects.filter(cashier=request.user, status='open')
+        if cashbox_id:
+            qs = qs.filter(cashbox_id=cashbox_id)
+        shift = qs.select_related('cashbox', 'cashier').first()
+        if not shift:
+            return Response({'detail': 'Нет открытой смены.', 'shift': None})
+        shift.calculate_expected_closing()
+        return Response(CashShiftSerializer(shift).data)
+
+
+# ─── Операции внесения / выемки ────────────────────────────────────────────────
+
+class CashOperationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """Внесение и выемка (инкассация) наличных в кассовой смене."""
+    queryset = CashOperation.objects.all()
+    permission_classes = [IsAuthenticated]
+    serializer_class = CashOperationSerializer
+    pagination_class = StandardResultsSetPagination
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
+    filterset_fields = ['shift', 'cashbox', 'operation_type']
+    ordering_fields = ['created_at', 'amount']
+    ordering = ['-created_at']
+
+    def get_queryset(self):
+        return CashOperation.objects.select_related('shift', 'cashbox', 'company', 'created_by')
+
+    def create(self, request, *args, **kwargs):
+        # Проверяем права — кассир, менеджер, адм
+        allowed_roles = {'super_admin', 'company_admin', 'manager', 'accountant', 'cashier'}
+        if request.user.role not in allowed_roles:
+            return Response(
+                {'detail': 'Недостаточно прав для кассовых операций.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().create(request, *args, **kwargs)
+
+
+# ─── Payments ──────────────────────────────────────────────────────────────────
 
 class PaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """ViewSet for payments."""

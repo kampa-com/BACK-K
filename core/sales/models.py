@@ -72,7 +72,7 @@ class Sale(models.Model):
         verbose_name='РЎРєР»Р°Рґ'
     )
 
-    status = models.CharField('РЎС‚Р°С‚СѓСЃ', max_length=20, choices=STATUS_CHOICES, default='draft')
+    status = models.CharField('РЎС‚Р°С‚СѓСЃ', max_length=20, choices=STATUS_CHOICES, default='completed')
     sale_type = models.CharField('??? ???????', max_length=20, choices=SALE_TYPE_CHOICES, default='wholesale')
     retail_customer_name = models.CharField('??? ?????????? ???????', max_length=255, blank=True)
     retail_customer_phone = models.CharField('??????? ?????????? ???????', max_length=50, blank=True)
@@ -184,7 +184,6 @@ class Sale(models.Model):
                 self.number = 'S-000001'
         if self.sale_type == 'retail':
             self.customer = None
-            self.on_credit = False
             if self.delivery_responsible_type == 'agent':
                 self.delivery_responsible_type = 'pickup'
             self.assigned_agent = None
@@ -241,7 +240,7 @@ class Sale(models.Model):
 
     @property
     def is_stock_written_off(self):
-        return self.unloaded_at is not None or self.status in self.STOCK_WRITTEN_OFF_STATUSES
+        return self.unloaded_at is not None
 
     @property
     def is_stock_reserved(self):
@@ -258,15 +257,16 @@ class Sale(models.Model):
         }
 
     def change_status(self, target_status, user):
-        valid_statuses = {value for value, _ in self.STATUS_CHOICES}
-        if self.status in self.FINAL_STATUSES:
-            raise ValidationError('Нельзя изменить финальный статус продажи.')
-        if target_status not in valid_statuses:
-            raise ValidationError('Неизвестный статус продажи.')
-        if target_status in self.FINAL_STATUSES:
-            raise ValidationError('Финальный статус устанавливается только штатным действием.')
+        if self.status == 'cancelled':
+            raise ValidationError('Нельзя изменить статус отмененной продажи.')
+        if target_status == 'cancelled':
+            self.cancel(user)
+            return
         if target_status == self.status:
             return
+        valid_statuses = {value for value, _ in self.STATUS_CHOICES}
+        if target_status not in valid_statuses:
+            raise ValidationError('Неизвестный статус продажи.')
 
         from warehouses.models import Stock, StockMovement
 
@@ -296,12 +296,12 @@ class Sale(models.Model):
             elif not self.is_stock_written_off and target_writes_off_stock:
                 from sales.stock import validate_stock_availability
 
-                required_by_product = {}
                 items = list(self.items.select_related('product'))
                 validate_stock_availability(
                     self.warehouse,
                     [{'product': item.product, 'quantity': item.quantity} for item in items],
                 )
+                required_by_product = {}
                 for item in items:
                     required_by_product[item.product_id] = (
                         required_by_product.get(item.product_id, 0) + item.quantity
@@ -312,8 +312,6 @@ class Sale(models.Model):
                         product_id=product_id,
                         warehouse=self.warehouse,
                     )
-                    if stock.quantity < required_quantity:
-                        raise ValidationError('Недостаточно товара на складе для смены статуса продажи.')
                     stock.quantity -= required_quantity
                     stock.save(update_fields=['quantity', 'updated_at'])
                     StockMovement.objects.create(
@@ -356,24 +354,20 @@ class Sale(models.Model):
                 'payment_rejection_note', 'updated_at',
             ])
 
-    def settle_cash_sale(self, user):
-        """Закрыть розничный чек кассы: списать склад и пометить оплаченным.
-
-        В отличие от оптовой продажи с её конвейером доставки, чек за прилавком
-        завершается сразу — покупатель забрал товар и заплатил. Поэтому склад
-        списывается в момент пробития, а не при отдельной смене статуса.
-        """
+    def complete_sale(self, user=None):
+        """Провести продажу: списать товары со склада и перевести статус в completed."""
         from sales.stock import validate_stock_availability
         from warehouses.models import Stock, StockMovement
 
-        if self.status in self.FINAL_STATUSES:
-            raise ValidationError('Чек уже закрыт.')
-        if self.is_stock_written_off:
-            raise ValidationError('Склад по этому чеку уже списан.')
+        if self.status == 'cancelled':
+            raise ValidationError('Нельзя провести отмененную продажу.')
+
+        if self.unloaded_at is not None and self.status == 'completed':
+            return
 
         items = list(self.items.select_related('product'))
         if not items:
-            raise ValidationError('Чек пустой — нельзя пробить продажу без товаров.')
+            raise ValidationError('Нельзя провести продажу без товаров.')
 
         validate_stock_availability(
             self.warehouse,
@@ -393,7 +387,7 @@ class Sale(models.Model):
                     warehouse=self.warehouse,
                 )
                 if stock.quantity < required_quantity:
-                    raise ValidationError('Недостаточно товара на складе для чека.')
+                    raise ValidationError('Недостаточно товара на складе.')
                 stock.quantity -= required_quantity
                 stock.save(update_fields=['quantity', 'updated_at'])
                 StockMovement.objects.create(
@@ -401,22 +395,28 @@ class Sale(models.Model):
                     warehouse=self.warehouse,
                     movement_type='out',
                     quantity=required_quantity,
-                    reference_type='cashier_sale',
+                    reference_type='sale',
                     reference_id=self.id,
-                    note=f'Чек кассы {self.number}',
-                    created_by=user,
+                    note=f'Продажа {self.number}',
+                    created_by=user or self.created_by,
                 )
 
             self.status = 'completed'
-            self.paid_amount = self.total_amount
+            if not self.on_credit:
+                self.paid_amount = self.total_amount
             self.delivery_status = 'delivered'
-            self.delivered_at = timezone.now()
-            self.unloaded_at = timezone.now()
-            self.unloaded_by = user
+            now = timezone.now()
+            self.delivered_at = self.delivered_at or now
+            self.unloaded_at = self.unloaded_at or now
+            self.unloaded_by = user or self.created_by
             self.save(update_fields=[
                 'status', 'paid_amount', 'delivery_status', 'delivered_at',
                 'unloaded_at', 'unloaded_by', 'updated_at',
             ])
+
+    def settle_cash_sale(self, user):
+        """Обратная совместимость для проведения розничного чека."""
+        self.complete_sale(user)
 
     def cancel(self, user):
         if self.status == 'cancelled':
