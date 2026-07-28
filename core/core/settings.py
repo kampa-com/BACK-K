@@ -344,7 +344,8 @@ LOGGING = {
         },
         'file': {
             'class': 'logging.FileHandler',
-            'filename': BASE_DIR / 'logs' / 'debug.log',
+            # Пишем в подпапку logs/files, а не рядом с кодом приложения logs/.
+            'filename': BASE_DIR / 'logs' / 'files' / 'debug.log',
             'formatter': 'verbose',
         },
     },
@@ -361,9 +362,9 @@ LOGGING = {
     },
 }
 
-# Create logs directory if it doesn't exist
-LOGS_DIR = BASE_DIR / 'logs'
-LOGS_DIR.mkdir(exist_ok=True)
+# Каталог для лог-файлов (подпапка, чтобы не мешать Django-приложению logs/).
+LOGS_DIR = BASE_DIR / 'logs' / 'files'
+LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 # External barcode databases (see products/barcode_lookup.py).
 # When a scanned barcode is not in the catalog, the product name is pulled from

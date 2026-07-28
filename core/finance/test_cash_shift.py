@@ -195,7 +195,7 @@ class MixedPaymentAPITests(APITestCase):
         )
         self.product = Product.objects.create(
             name='Товар', sku='SKU-001', company=self.company,
-            price=Decimal('1500.00'), created_by=self.cashier,
+            selling_price=Decimal('1500.00'), created_by=self.cashier,
         )
         Stock.objects.create(
             product=self.product, warehouse=self.warehouse, quantity=10

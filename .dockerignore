@@ -9,6 +9,7 @@ __pycache__
 core/db.sqlite3
 core/staticfiles
 core/media
-core/logs
+# Только лог-файлы, но НЕ Django-приложение core/logs/ (иначе No module named 'logs.apps')
+core/logs/*.log
 .env
 kampa_drf.zip

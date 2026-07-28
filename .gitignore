@@ -71,9 +71,10 @@ celerybeat.pid
 *.bak
 *.tmp
 
-# Logs
-logs/
+# Logs — игнорируем только сами лог-файлы, но НЕ Django-приложение `logs/`
+# (иначе его исходники не попадают в гит и бэкенд падает: No module named 'logs.apps').
 *.log
+core/logs/*.log
 
 # OS
 Thumbs.db

@@ -80,8 +80,11 @@ class CashShiftViewSet(CompanyScopedMixin, viewsets.GenericViewSet):
     def get_queryset(self):
         qs = CashShift.objects.select_related('cashbox', 'cashier', 'company')
         user = self.request.user
-        # Кассир видит только свои смены, менеджеры/адмы — все
-        if user.role == 'cashier':
+        # В списке кассир видит только свои смены. В detail-действиях (close)
+        # чужую смену отсекает явная проверка внутри close() — она даёт 403.
+        # Если фильтровать по кассиру и здесь, get_object() отдаст 404 раньше,
+        # чем сработает эта проверка (компания всё равно ограничена миксином).
+        if self.action == 'list' and user.role == 'cashier':
             return qs.filter(cashier=user)
         return qs
 
