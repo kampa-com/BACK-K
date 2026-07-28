@@ -79,3 +79,6 @@ core/logs/*.log
 # OS
 Thumbs.db
 .DS_Store
+
+# Случайная dev-база SQLite (не должна попадать в репозиторий)
+kampa
