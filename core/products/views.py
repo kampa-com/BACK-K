@@ -85,7 +85,7 @@ class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=['get'])
     def children(self, request, pk=None):
         """Get child categories"""
-        category = self.get_object()
+        category = self.get_scoped_object()
         children = category.children.all()
         is_active = request.query_params.get('is_active')
         if is_active is not None:
@@ -97,7 +97,7 @@ class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=['get'])
     def products(self, request, pk=None):
         """Get products in this category"""
-        category = self.get_object()
+        category = self.get_scoped_object()
         products = category.products.all()
         is_active = request.query_params.get('is_active')
         if is_active is None:

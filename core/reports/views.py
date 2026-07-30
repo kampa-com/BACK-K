@@ -493,22 +493,22 @@ class DashboardView(APIView):
             },
             'quick_links': [
                 {
-                    'title': '?????? ????????????????',
+                    'title': 'Мои доставки',
                     'count': sales.filter(status='shipped').count(),
                     'url': '/api/v1/sales/my_deliveries/',
                 },
                 {
-                    'title': '?????????????? ?????????????? ????????????',
+                    'title': 'Доставлено, ожидает оплаты',
                     'count': sales.filter(status='delivered').count(),
                     'url': '/api/v1/sales/my_deliveries/',
                 },
                 {
-                    'title': '?????????? ???????? ????????????????',
+                    'title': 'Клиенты с долгом',
                     'count': debt_customers.count(),
                     'url': '/api/v1/users/my_debts/',
                 },
                 {
-                    'title': '?????? ????????????????',
+                    'title': 'Мои возвраты',
                     'count': returns.count(),
                     'url': '/api/v1/users/my_returns/',
                 },

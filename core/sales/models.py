@@ -7,6 +7,22 @@ from django.db.models import Sum, F
 from django.utils import timezone
 
 
+def next_document_number(queryset, prefix):
+    """Следующий номер документа вида ``S-000042``.
+
+    Берём последний номер, у которого хвост — число. Импортированные и введённые
+    руками номера (``S-2026/01``) пропускаем: раньше на них падал int() и
+    создание документа отдавало 500 вместо номера.
+    """
+    for number in queryset.order_by('-id').values_list('number', flat=True):
+        if not number.startswith(f'{prefix}-'):
+            continue
+        tail = number.split('-', 1)[1]
+        if tail.isdigit():
+            return f'{prefix}-{int(tail) + 1:06d}'
+    return f'{prefix}-000001'
+
+
 class Sale(models.Model):
     """Sale document"""
     FINAL_STATUSES = {'completed', 'cancelled'}
@@ -15,14 +31,14 @@ class Sale(models.Model):
         'shipped', 'delivered', 'payment_pending', 'payment_rejected', 'completed'
     }
     STATUS_CHOICES = [
-        ('draft', 'Р§РµСЂРЅРѕРІРёРє'),
-        ('confirmed', 'РџРѕРґС‚РІРµСЂР¶РґРµРЅ'),
-        ('shipped', 'РћС‚РіСЂСѓР¶РµРЅ'),
+        ('draft', 'Черновик'),
+        ('confirmed', 'Подтвержден'),
+        ('shipped', 'Отгружен'),
         ('delivered', 'Доставлен'),
         ('payment_pending', 'Ожидает подтверждения оплаты'),
         ('payment_rejected', 'Оплата отклонена'),
-        ('completed', 'Р—Р°РІРµСЂС€РµРЅ'),
-        ('cancelled', 'РћС‚РјРµРЅРµРЅ'),
+        ('completed', 'Завершен'),
+        ('cancelled', 'Отменен'),
     ]
     PAYMENT_TYPE_CHOICES = [
         ('cash', 'Наличные'),
@@ -34,8 +50,8 @@ class Sale(models.Model):
     # анонимным розничным покупателем не числится, его не с кого спросить.
     CASHIER_PAYMENT_TYPES = {'cash', 'card', 'transfer'}
     SALE_TYPE_CHOICES = [
-        ('wholesale', '???????'),
-        ('retail', '?????????'),
+        ('wholesale', 'Оптовая'),
+        ('retail', 'Розничная'),
     ]
 
 
@@ -55,20 +71,20 @@ class Sale(models.Model):
         ('pickup', 'Самовывоз клиентом'),
     ]
 
-    number = models.CharField('РќРѕРјРµСЂ', max_length=50, unique=True)
-    date = models.DateField('Р”Р°С‚Р°')
+    number = models.CharField('Номер', max_length=50)
+    date = models.DateField('Дата')
 
     company = models.ForeignKey(
         'companies.Company',
         on_delete=models.CASCADE,
         related_name='sales',
-        verbose_name='РљРѕРјРїР°РЅРёСЏ'
+        verbose_name='Компания'
     )
     customer = models.ForeignKey(
         'counterparties.Customer',
         on_delete=models.PROTECT,
         related_name='sales',
-        verbose_name='РљР»РёРµРЅС‚',
+        verbose_name='Клиент',
         null=True,
         blank=True
     )
@@ -76,15 +92,15 @@ class Sale(models.Model):
         'warehouses.Warehouse',
         on_delete=models.PROTECT,
         related_name='sales',
-        verbose_name='РЎРєР»Р°Рґ'
+        verbose_name='Склад'
     )
 
-    status = models.CharField('РЎС‚Р°С‚СѓСЃ', max_length=20, choices=STATUS_CHOICES, default='completed')
-    sale_type = models.CharField('??? ???????', max_length=20, choices=SALE_TYPE_CHOICES, default='wholesale')
-    retail_customer_name = models.CharField('??? ?????????? ???????', max_length=255, blank=True)
-    retail_customer_phone = models.CharField('??????? ?????????? ???????', max_length=50, blank=True)
-    on_credit = models.BooleanField('Р’ РґРѕР»Рі', default=False)
-    payment_type = models.CharField('РўРёРї РѕРїР»Р°С‚С‹', max_length=10, choices=PAYMENT_TYPE_CHOICES, default='cash')
+    status = models.CharField('Статус', max_length=20, choices=STATUS_CHOICES, default='completed')
+    sale_type = models.CharField('Тип продажи', max_length=20, choices=SALE_TYPE_CHOICES, default='wholesale')
+    retail_customer_name = models.CharField('Имя розничного покупателя', max_length=255, blank=True)
+    retail_customer_phone = models.CharField('Телефон розничного покупателя', max_length=50, blank=True)
+    on_credit = models.BooleanField('В долг', default=False)
+    payment_type = models.CharField('Тип оплаты', max_length=10, choices=PAYMENT_TYPE_CHOICES, default='cash')
     price_type = models.CharField('Тип цены', max_length=20, choices=PRICE_TYPE_CHOICES, default='standard')
     delivery_responsible_type = models.CharField('Ответственный за доставку', max_length=20, choices=DELIVERY_RESPONSIBLE_TYPE_CHOICES, default='agent')
     assigned_agent = models.ForeignKey(
@@ -104,7 +120,6 @@ class Sale(models.Model):
         verbose_name='Водитель'
     )
     delivery_status = models.CharField('Статус доставки', max_length=20, choices=DELIVERY_STATUS_CHOICES, default='pending')
-    sale_type = models.CharField('??? ???????', max_length=20, choices=SALE_TYPE_CHOICES, default='wholesale')
     delivered_at = models.DateTimeField('Дата доставки', null=True, blank=True)
     delivery_checked_at = models.DateTimeField('Дата проверки доставки', null=True, blank=True)
     delivery_confirmed_by = models.ForeignKey(
@@ -146,8 +161,8 @@ class Sale(models.Model):
     )
     payment_rejection_note = models.TextField('Причина отказа оплаты', blank=True)
 
-    total_amount = models.DecimalField('РЎСѓРјРјР°', max_digits=12, decimal_places=2, default=0)
-    paid_amount = models.DecimalField('РћРїР»Р°С‡РµРЅРѕ', max_digits=12, decimal_places=2, default=0)
+    total_amount = models.DecimalField('Сумма', max_digits=12, decimal_places=2, default=0)
+    paid_amount = models.DecimalField('Оплачено', max_digits=12, decimal_places=2, default=0)
     # Сколько наличных дал покупатель. Нужно, чтобы посчитать сдачу и чтобы в конце
     # смены было видно, сколько денег реально прошло через руки кассира.
     # Пусто при оплате картой и переводом — там сдачи не бывает.
@@ -155,17 +170,17 @@ class Sale(models.Model):
         'Получено наличными', max_digits=12, decimal_places=2, null=True, blank=True
     )
 
-    note = models.TextField('РџСЂРёРјРµС‡Р°РЅРёРµ', blank=True)
+    note = models.TextField('Примечание', blank=True)
 
-    created_at = models.DateTimeField('Р”Р°С‚Р° СЃРѕР·РґР°РЅРёСЏ', auto_now_add=True)
-    updated_at = models.DateTimeField('Р”Р°С‚Р° РѕР±РЅРѕРІР»РµРЅРёСЏ', auto_now=True)
+    created_at = models.DateTimeField('Дата создания', auto_now_add=True)
+    updated_at = models.DateTimeField('Дата обновления', auto_now=True)
     submitted_to_admin_at = models.DateTimeField('Дата отправки админу', null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
         null=True,
         related_name='created_sales',
-        verbose_name='РЎРѕР·РґР°С‚РµР»СЊ'
+        verbose_name='Создатель'
     )
     # Кто пробил чек. Заполняется автоматически, когда продажу создаёт кассир,
     # и остаётся пустым у оптовых продаж агентов и менеджеров.
@@ -180,21 +195,27 @@ class Sale(models.Model):
     )
 
     class Meta:
-        verbose_name = 'РџСЂРѕРґР°Р¶Р°'
-        verbose_name_plural = 'РџСЂРѕРґР°Р¶Рё'
+        verbose_name = 'Продажа'
+        verbose_name_plural = 'Продажи'
         ordering = ['-date', '-created_at']
+        constraints = [
+            # Нумерация ведётся внутри компании (см. save()), поэтому и
+            # уникальность должна быть в её границах: с глобальной вторая
+            # компания не могла завести свой первый документ — номер
+            # S-000001 был уже занят соседом.
+            models.UniqueConstraint(
+                fields=['company', 'number'], name='unique_sale_number_per_company',
+            ),
+        ]
 
     def __str__(self):
-        return f'РџСЂРѕРґР°Р¶Р° в„–{self.number} РѕС‚ {self.date}'
+        return f'Продажа №{self.number} от {self.date}'
 
     def save(self, *args, **kwargs):
         if not self.number:
-            last_sale = Sale.objects.filter(company=self.company).order_by('-id').first()
-            if last_sale and last_sale.number.startswith('S-'):
-                last_number = int(last_sale.number.split('-')[1])
-                self.number = f'S-{last_number + 1:06d}'
-            else:
-                self.number = 'S-000001'
+            self.number = next_document_number(
+                Sale.objects.filter(company=self.company), 'S',
+            )
         if self.sale_type == 'retail':
             self.customer = None
             if self.delivery_responsible_type == 'agent':
@@ -525,25 +546,25 @@ class SaleItem(models.Model):
         Sale,
         on_delete=models.CASCADE,
         related_name='items',
-        verbose_name='РџСЂРѕРґР°Р¶Р°'
+        verbose_name='Продажа'
     )
     product = models.ForeignKey(
         'products.Product',
         on_delete=models.PROTECT,
         related_name='sale_items',
-        verbose_name='РўРѕРІР°СЂ'
+        verbose_name='Товар'
     )
 
-    quantity = models.DecimalField('РљРѕР»РёС‡РµСЃС‚РІРѕ', max_digits=12, decimal_places=2)
-    price = models.DecimalField('Р¦РµРЅР°', max_digits=12, decimal_places=2)
+    quantity = models.DecimalField('Количество', max_digits=12, decimal_places=2)
+    price = models.DecimalField('Цена', max_digits=12, decimal_places=2)
 
     @property
     def total(self):
         return self.quantity * self.price
 
     class Meta:
-        verbose_name = 'РџРѕР·РёС†РёСЏ РїСЂРѕРґР°Р¶Рё'
-        verbose_name_plural = 'РџРѕР·РёС†РёРё РїСЂРѕРґР°Р¶Рё'
+        verbose_name = 'Позиция продажи'
+        verbose_name_plural = 'Позиции продажи'
 
     def __str__(self):
         return f'{self.product.name} x {self.quantity}'
@@ -682,7 +703,7 @@ class SaleReturn(models.Model):
         ('return_to_supplier', 'Вернуть поставщику'),
     ]
 
-    number = models.CharField('Номер', max_length=50, unique=True)
+    number = models.CharField('Номер', max_length=50)
     date = models.DateField('Дата')
     sale = models.ForeignKey(
         Sale,
@@ -745,18 +766,24 @@ class SaleReturn(models.Model):
         verbose_name = 'Возврат от клиента'
         verbose_name_plural = 'Возвраты от клиентов'
         ordering = ['-date', '-created_at']
+        constraints = [
+            # Нумерация ведётся внутри компании (см. save()), поэтому и
+            # уникальность должна быть в её границах: с глобальной вторая
+            # компания не могла завести свой первый документ — номер
+            # SR-000001 был уже занят соседом.
+            models.UniqueConstraint(
+                fields=['company', 'number'], name='unique_salereturn_number_per_company',
+            ),
+        ]
 
     def __str__(self):
         return f'Возврат №{self.number} от {self.date}'
 
     def save(self, *args, **kwargs):
         if not self.number:
-            last_return = SaleReturn.objects.filter(company=self.company).order_by('-id').first()
-            if last_return and last_return.number.startswith('SR-'):
-                last_number = int(last_return.number.split('-')[1])
-                self.number = f'SR-{last_number + 1:06d}'
-            else:
-                self.number = 'SR-000001'
+            self.number = next_document_number(
+                SaleReturn.objects.filter(company=self.company), 'SR',
+            )
         super().save(*args, **kwargs)
 
     def calculate_total(self):

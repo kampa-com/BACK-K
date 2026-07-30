@@ -55,6 +55,23 @@ class CompanyScopedMixin:
         queryset = super().filter_queryset(queryset)
         return scope_queryset_to_company(queryset, self.request.user, self.company_field)
 
+    def get_scoped_object(self):
+        """Объект по pk из URL — только по изоляции, без фильтров вьюсета.
+
+        ``get_object()`` прогоняет выборку через ``filter_queryset``, где кроме
+        изоляции висят SearchFilter и DjangoFilterBackend. Во вложенных экшенах
+        (``/customers/{id}/sales/?search=...``) они отсекали сам родительский
+        объект, и запрос отвечал 404 вместо отфильтрованного списка.
+        """
+        from django.shortcuts import get_object_or_404
+
+        queryset = scope_queryset_to_company(
+            self.get_queryset(), self.request.user, self.company_field
+        )
+        obj = get_object_or_404(queryset, pk=self.kwargs[self.lookup_field])
+        self.check_object_permissions(self.request, obj)
+        return obj
+
     def perform_create(self, serializer):
         """Новый объект всегда принадлежит компании создателя.
 

@@ -18,7 +18,7 @@ class AgentCustomerAssignmentMixin:
     def validate_assigned_customer_ids(self, value):
         role = self.initial_data.get('role', getattr(self.instance, 'role', None))
         if role != 'agent' and value:
-            raise serializers.ValidationError('????????? ???????? ????? ?????? ???????????? ? ????? agent.')
+            raise serializers.ValidationError('Клиентов можно назначить только пользователю с ролью agent.')
         return value
 
     def _allowed_company_ids(self):
@@ -44,7 +44,7 @@ class AgentCustomerAssignmentMixin:
         missing_ids = sorted(set(customer_ids) - found_ids)
         if missing_ids:
             raise serializers.ValidationError({
-                'assigned_customer_ids': f'??????? ?? ??????? ??? ??????????: {", ".join(str(item) for item in missing_ids)}'
+                'assigned_customer_ids': f'Клиенты не найдены или недоступны: {", ".join(str(item) for item in missing_ids)}'
             })
 
         current = Customer.objects.filter(agents=user)

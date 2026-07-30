@@ -27,7 +27,7 @@ class Purchase(models.Model):
     ]
     READY_FOR_RECEIVING_STATUSES = ('confirmed', 'assigned', 'in_transit', 'arrived')
 
-    number = models.CharField('Номер', max_length=50, unique=True)
+    number = models.CharField('Номер', max_length=50)
     date = models.DateField('Дата')
 
     company = models.ForeignKey(
@@ -93,6 +93,15 @@ class Purchase(models.Model):
         verbose_name = 'Закупка'
         verbose_name_plural = 'Закупки'
         ordering = ['-date', '-created_at']
+        constraints = [
+            # Нумерация ведётся внутри компании (см. save()), поэтому и
+            # уникальность должна быть в её границах: с глобальной вторая
+            # компания не могла завести свой первый документ — номер
+            # P-000001 был уже занят соседом.
+            models.UniqueConstraint(
+                fields=['company', 'number'], name='unique_purchase_number_per_company',
+            ),
+        ]
 
     def __str__(self):
         return f'Закупка №{self.number} от {self.date}'
@@ -165,7 +174,7 @@ class Purchase(models.Model):
                     quantity=accepted_quantity,
                     reference_type='purchase_receipt',
                     reference_id=self.id,
-                    note=f'??????? ??????? {self.number}',
+                    note=f'Приемка закупки {self.number}',
                     created_by=user
                 )
 
@@ -194,7 +203,7 @@ class Purchase(models.Model):
                         product=purchase_item.product,
                         quantity=returned_quantity,
                         price=purchase_item.price,
-                        reason=f'??????? ?? ??????? ??????? {self.number}',
+                        reason=f'Возврат по приемке закупки {self.number}',
                     )
                 supplier_return.calculate_total()
     @property
@@ -400,7 +409,7 @@ class SupplierReturn(models.Model):
         ('cancelled', 'Отменен'),
     ]
 
-    number = models.CharField('Номер', max_length=50, unique=True)
+    number = models.CharField('Номер', max_length=50)
     date = models.DateField('Дата')
     company = models.ForeignKey(
         'companies.Company',
@@ -446,6 +455,15 @@ class SupplierReturn(models.Model):
         verbose_name = 'Возврат поставщику'
         verbose_name_plural = 'Возвраты поставщику'
         ordering = ['-date', '-created_at']
+        constraints = [
+            # Нумерация ведётся внутри компании (см. save()), поэтому и
+            # уникальность должна быть в её границах: с глобальной вторая
+            # компания не могла завести свой первый документ — номер
+            # RTS-000001 был уже занят соседом.
+            models.UniqueConstraint(
+                fields=['company', 'number'], name='unique_supplierreturn_number_per_company',
+            ),
+        ]
 
     def __str__(self):
         return f'Возврат поставщику №{self.number} от {self.date}'

@@ -176,7 +176,7 @@ class UserViewSet(viewsets.ModelViewSet):
     def my_debts(self, request):
         """Debt section for current agent customers."""
         if not getattr(request.user, 'is_authenticated', False) or getattr(request.user, 'role', None) != 'agent':
-            return Response({'detail': '???????????????? ???????????? ????????????'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Доступно только агенту'}, status=status.HTTP_403_FORBIDDEN)
 
         from counterparties.models import Customer
         from counterparties.serializers import CustomerListSerializer

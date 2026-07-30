@@ -74,17 +74,17 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES and request.user.role != 'agent':
-            return Response({'detail': '?????????????????? ???????????????? ?????????? ???????????? ????????????????.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Добавлять клиентов может только менеджер или агент.'}, status=status.HTTP_403_FORBIDDEN)
         return super().create(request, *args, **kwargs)
 
     def update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'РР·РјРµРЅСЏС‚СЊ РєР»РёРµРЅС‚РѕРІ РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Изменять клиентов может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
         return super().update(request, *args, **kwargs)
 
     def partial_update(self, request, *args, **kwargs):
         if request.user.role not in MANAGER_ROLES:
-            return Response({'detail': 'РР·РјРµРЅСЏС‚СЊ РєР»РёРµРЅС‚РѕРІ РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Изменять клиентов может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
         return super().partial_update(request, *args, **kwargs)
 
     @action(detail=True, methods=['get'])
@@ -93,7 +93,7 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         from sales.models import Sale
         from sales.serializers import SaleListSerializer
 
-        customer = self.get_object()
+        customer = self.get_scoped_object()
         sales = Sale.objects.filter(customer=customer)
         sales = apply_date_range(sales, request, 'date')
         status_value = request.query_params.get('status')
@@ -108,7 +108,7 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'])
     def debt_history(self, request, pk=None):
-        customer = self.get_object()
+        customer = self.get_scoped_object()
         entries = customer.debt_entries.select_related('created_by')
         entries = apply_date_range(entries, request, 'date')
         source_type = request.query_params.get('source_type')
@@ -124,9 +124,9 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def add_manual_debt(self, request, pk=None):
         if request.user.role not in MANAGER_ROLES and request.user.role != 'agent':
-            return Response({'detail': 'Р”РѕР±Р°РІР»СЏС‚СЊ РґРѕР»Рі РІСЂСѓС‡РЅСѓСЋ РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Добавлять долг вручную может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
 
-        customer = self.get_object()
+        customer = self.get_scoped_object()
         serializer = CustomerManualDebtSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -145,15 +145,15 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def settle_manual_debt(self, request, pk=None):
         if request.user.role not in MANAGER_ROLES and request.user.role != 'agent':
-            return Response({'detail': 'РЎРїРёСЃС‹РІР°С‚СЊ РґРѕР»Рі РІСЂСѓС‡РЅСѓСЋ РјРѕР¶РµС‚ С‚РѕР»СЊРєРѕ РјРµРЅРµРґР¶РµСЂ.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Списывать долг вручную может только менеджер.'}, status=status.HTTP_403_FORBIDDEN)
 
-        customer = self.get_object()
+        customer = self.get_scoped_object()
         serializer = ManualDebtSettlementSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         amount = serializer.validated_data['amount']
         if amount > customer.balance:
-            return Response({'amount': 'РЎСѓРјРјР° СЃРїРёСЃР°РЅРёСЏ РЅРµ РјРѕР¶РµС‚ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ С‚РµРєСѓС‰РµРіРѕ РґРѕР»РіР°.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'amount': 'Сумма списания не может быть больше текущего долга.'}, status=status.HTTP_400_BAD_REQUEST)
 
         entry = DebtEntry.objects.create(
             date=serializer.validated_data['date'],
@@ -199,7 +199,7 @@ class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         from purchases.models import Purchase
         from purchases.serializers import PurchaseListSerializer
 
-        supplier = self.get_object()
+        supplier = self.get_scoped_object()
         purchases = Purchase.objects.filter(supplier=supplier)
         purchases = apply_date_range(purchases, request, 'date')
         status_value = request.query_params.get('status')
@@ -211,7 +211,7 @@ class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'])
     def debt_history(self, request, pk=None):
-        supplier = self.get_object()
+        supplier = self.get_scoped_object()
         entries = supplier.debt_entries.select_related('created_by')
         entries = apply_date_range(entries, request, 'date')
         source_type = request.query_params.get('source_type')
@@ -226,7 +226,7 @@ class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def add_manual_debt(self, request, pk=None):
-        supplier = self.get_object()
+        supplier = self.get_scoped_object()
         serializer = CustomerManualDebtSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -244,13 +244,13 @@ class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def settle_manual_debt(self, request, pk=None):
-        supplier = self.get_object()
+        supplier = self.get_scoped_object()
         serializer = ManualDebtSettlementSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         amount = serializer.validated_data['amount']
         if amount > supplier.balance:
-            return Response({'amount': 'РЎСѓРјРјР° СЃРїРёСЃР°РЅРёСЏ РЅРµ РјРѕР¶РµС‚ Р±С‹С‚СЊ Р±РѕР»СЊС€Рµ С‚РµРєСѓС‰РµРіРѕ РґРѕР»РіР°.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'amount': 'Сумма списания не может быть больше текущего долга.'}, status=status.HTTP_400_BAD_REQUEST)
 
         entry = DebtEntry.objects.create(
             date=serializer.validated_data['date'],

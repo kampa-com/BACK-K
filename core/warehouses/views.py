@@ -10,7 +10,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
 from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
-from utils.tenancy import CompanyScopedMixin
+from utils.tenancy import CompanyScopedMixin, scope_queryset_to_company
 
 from purchases.models import Purchase
 from sales.models import Sale
@@ -141,7 +141,7 @@ class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=['get'])
     def stocks(self, request, pk=None):
         """Get stocks in this warehouse"""
-        warehouse = self.get_object()
+        warehouse = self.get_scoped_object()
         stocks = warehouse.stocks.select_related('product')
         as_of_date = request.query_params.get('date')
         product_id = request.query_params.get('product')
@@ -155,7 +155,7 @@ class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=['get'])
     def movements(self, request, pk=None):
         """Get stock movements for this warehouse"""
-        warehouse = self.get_object()
+        warehouse = self.get_scoped_object()
         movements = warehouse.movements.select_related('product', 'created_by')
         movements = apply_stock_movement_filters(movements, request)
         page = self.paginator.paginate_queryset(movements, request, view=self)
@@ -421,7 +421,11 @@ class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         return StockMovement.objects.select_related('product', 'warehouse', 'created_by')
 
     def list(self, request, *args, **kwargs):
-        queryset = apply_stock_movement_filters(self.get_queryset(), request)
+        # Свой набор фильтров идёт мимо filter_queryset(), где живёт изоляция
+        # арендаторов, поэтому сужаем компанию здесь явно — иначе список отдавал
+        # движения чужих складов.
+        queryset = scope_queryset_to_company(self.get_queryset(), request.user, self.company_field)
+        queryset = apply_stock_movement_filters(queryset, request)
         page = self.paginate_queryset(queryset)
         if page is not None:
             apply_stock_movement_balances(page)
@@ -449,14 +453,25 @@ class WarehouseWorkerDashboardView(APIView):
         today = timezone.localdate()
         month_start, month_end = current_month_range()
 
-        movements = StockMovement.objects.filter(created_at__date__range=(start_date, end_date)).select_related(
-            'product', 'warehouse', 'created_by'
+        # APIView не проходит через CompanyScopedMixin, поэтому изоляцию
+        # арендаторов проставляем руками: иначе кладовщик видел бы приходы,
+        # закупки и отгрузки чужих компаний.
+        def own(queryset, company_field='company'):
+            return scope_queryset_to_company(queryset, request.user, company_field)
+
+        movements = own(
+            StockMovement.objects.filter(created_at__date__range=(start_date, end_date)).select_related(
+                'product', 'warehouse', 'created_by'
+            ),
+            'warehouse__company',
         )
-        purchases = Purchase.objects.filter(date__range=(start_date, end_date)).select_related('supplier', 'warehouse')
-        sales = Sale.objects.filter(date__range=(start_date, end_date)).select_related('customer', 'warehouse')
-        stocks = Stock.objects.select_related('product', 'warehouse')
-        dashboard_purchases = Purchase.objects.all()
-        dashboard_sales = Sale.objects.all()
+        purchases = own(
+            Purchase.objects.filter(date__range=(start_date, end_date)).select_related('supplier', 'warehouse')
+        )
+        sales = own(Sale.objects.filter(date__range=(start_date, end_date)).select_related('customer', 'warehouse'))
+        stocks = own(Stock.objects.select_related('product', 'warehouse'), 'warehouse__company')
+        dashboard_purchases = own(Purchase.objects.all())
+        dashboard_sales = own(Sale.objects.all())
 
         if warehouse_id:
             movements = movements.filter(warehouse_id=warehouse_id)
@@ -568,10 +583,15 @@ class WarehouseWorkerReceiptsView(APIView):
         start_date, end_date = parse_warehouse_dates(request)
         warehouse_id = request.query_params.get('warehouse')
 
-        movements = StockMovement.objects.filter(
-            movement_type='in',
-            created_at__date__range=(start_date, end_date)
-        ).select_related('product', 'warehouse', 'created_by')
+        # См. WarehouseWorkerDashboardView: APIView изолируем вручную.
+        movements = scope_queryset_to_company(
+            StockMovement.objects.filter(
+                movement_type='in',
+                created_at__date__range=(start_date, end_date)
+            ).select_related('product', 'warehouse', 'created_by'),
+            request.user,
+            'warehouse__company',
+        )
 
         if warehouse_id:
             movements = movements.filter(warehouse_id=warehouse_id)

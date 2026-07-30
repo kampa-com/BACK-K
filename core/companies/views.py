@@ -1,5 +1,6 @@
 import io
 
+from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
@@ -53,6 +54,19 @@ class CompanyViewSet(viewsets.ModelViewSet):
             role='owner'
         )
 
+    def destroy(self, request, *args, **kwargs):
+        """Удалить компанию, у которой ещё есть склады/товары, нельзя.
+
+        Без этого PROTECT-связь всплывала наружу как 500 с текстом исключения БД.
+        """
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {'detail': 'Компанию нельзя удалить, пока к ней привязаны склады и документы.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
     @action(detail=True, methods=['get'])
     def members(self, request, pk=None):
         """Get company members"""
@@ -62,7 +76,9 @@ class CompanyViewSet(viewsets.ModelViewSet):
         if role:
             members = members.filter(role=role)
         members = apply_search(members, request, ['user__first_name', 'user__last_name', 'user__email'])
-        members = apply_ordering(members, request, ['created_at', 'role', 'user__first_name', 'user__email'], ['-created_at'])
+        # У CompanyMember дата называется joined_at: с 'created_at' сортировка
+        # роняла эндпоинт в 500 (FieldError), а не просто игнорировалась.
+        members = apply_ordering(members, request, ['joined_at', 'role', 'user__first_name', 'user__email'], ['-joined_at'])
         return paginate_response(request, members, CompanyMemberSerializer)
 
     @action(detail=True, methods=['post'], permission_classes=[IsCompanyAdmin])

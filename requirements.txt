@@ -28,6 +28,9 @@ drf-yasg>=1.21
 # Image handling
 Pillow>=10.0
 
+# QR-коды оплаты MBank (companies.views.CompanyViewSet.mbank_qr)
+qrcode>=7.4
+
 # External barcode databases (EAN-Search, ean13.info, barcode-list.ru)
 requests>=2.31
 

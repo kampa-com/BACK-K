@@ -1,7 +1,20 @@
 from rest_framework import serializers
 from companies.utils import get_request_company
+from utils.tenancy import scope_queryset_to_company
 from .models import Warehouse, Stock, StockMovement
 from products.serializers import ProductListSerializer
+
+
+def own_warehouse(context, warehouse_id):
+    """Склад из компании текущего пользователя.
+
+    Склад приходит обычным id в теле запроса, поэтому без явного сужения по
+    компании можно было списать остаток на чужом складе.
+
+    :raises Warehouse.DoesNotExist: если склада нет или он принадлежит другой компании.
+    """
+    request = context.get('request')
+    return scope_queryset_to_company(Warehouse.objects.all(), request.user).get(id=warehouse_id)
 
 
 class WarehouseSerializer(serializers.ModelSerializer):
@@ -59,6 +72,12 @@ class StockSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
     def validate(self, attrs):
+        if 'warehouse' in attrs:
+            try:
+                own_warehouse(self.context, attrs['warehouse'].id)
+            except Warehouse.DoesNotExist as exc:
+                raise serializers.ValidationError({'warehouse': 'Склад не найден.'}) from exc
+
         quantity = attrs.get('quantity', getattr(self.instance, 'quantity', None))
         reserved = attrs.get('reserved', getattr(self.instance, 'reserved', None))
 
@@ -171,7 +190,7 @@ class StockScanSerializer(serializers.Serializer):
             )
 
         try:
-            warehouse = Warehouse.objects.get(id=attrs['warehouse'])
+            warehouse = own_warehouse(self.context, attrs['warehouse'])
         except Warehouse.DoesNotExist as exc:
             raise serializers.ValidationError({'warehouse': 'Склад не найден.'}) from exc
 
@@ -199,12 +218,14 @@ class StockBulkAdjustmentSerializer(serializers.Serializer):
         from products.models import Product
 
         try:
-            attrs['product'] = Product.objects.get(id=attrs['product_id'])
+            attrs['product'] = scope_queryset_to_company(
+                Product.objects.all(), self.context['request'].user,
+            ).get(id=attrs['product_id'])
         except Product.DoesNotExist as exc:
             raise serializers.ValidationError({'product_id': 'Товар не найден.'}) from exc
 
         try:
-            attrs['warehouse_obj'] = Warehouse.objects.get(id=attrs['warehouse'])
+            attrs['warehouse_obj'] = own_warehouse(self.context, attrs['warehouse'])
         except Warehouse.DoesNotExist as exc:
             raise serializers.ValidationError({'warehouse': 'Склад не найден.'}) from exc
 
