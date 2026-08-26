@@ -1,7 +1,50 @@
+import json
 import logging
+import re
 import traceback as traceback_module
 
 logger = logging.getLogger('logs')
+
+#: Ключи, значение которых нельзя класть в журнал ошибок ни при каких условиях.
+SENSITIVE_KEYS = (
+    'password', 'new_password', 'old_password', 'current_password',
+    'new_password_confirm', 're_password', 'token', 'access', 'refresh',
+    'secret', 'authorization', 'api_key',
+)
+SENSITIVE_MASK = '***'
+#: Тот же поиск, но по сырому телу, когда это не JSON (form-data, битый ввод).
+_SENSITIVE_RAW_RE = re.compile(
+    r'("?(?:%s)"?\s*[:=]\s*)("[^"]*"|[^&,}\s]+)' % '|'.join(SENSITIVE_KEYS),
+    re.IGNORECASE,
+)
+
+
+def scrub_secrets(payload):
+    """Убрать пароли и токены из тела запроса перед записью в журнал.
+
+    Журнал читает администратор компании, а middleware складывал туда сырое
+    тело: смена пароля прилетала в панель ошибок открытым текстом.
+    """
+    if not payload:
+        return payload
+
+    try:
+        data = json.loads(payload)
+    except (ValueError, TypeError):
+        return _SENSITIVE_RAW_RE.sub(lambda m: f'{m.group(1)}"{SENSITIVE_MASK}"', payload)
+
+    return json.dumps(_scrub_node(data), ensure_ascii=False)
+
+
+def _scrub_node(node):
+    if isinstance(node, dict):
+        return {
+            key: (SENSITIVE_MASK if key.lower() in SENSITIVE_KEYS else _scrub_node(value))
+            for key, value in node.items()
+        }
+    if isinstance(node, list):
+        return [_scrub_node(item) for item in node]
+    return node
 
 
 class ErrorLoggingMiddleware:
@@ -38,7 +81,7 @@ class ErrorLoggingMiddleware:
         payload = ''
         try:
             body = request.body.decode('utf-8', errors='replace') if request.body else ''
-            payload = body[:5000]
+            payload = scrub_secrets(body)[:5000]
         except Exception:  # noqa: BLE001 — тело может быть недоступно (стрим/файл)
             payload = ''
 

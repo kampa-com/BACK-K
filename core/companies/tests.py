@@ -249,35 +249,76 @@ class CompanyMembersApiTests(TenantApiTestCase):
 
 
 class CompanyMbankQrApiTests(TenantApiTestCase):
-    def test_qr_is_public_and_returns_png(self):
+    def test_qr_returns_png_for_own_company(self):
+        self.auth(self.cashier)
+
         response = self.client.get(f'/api/v1/companies/{self.company.id}/mbank-qr/')
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response['Content-Type'], 'image/png')
         self.assertTrue(response.content.startswith(b'\x89PNG'))
 
+    def test_qr_is_closed_for_anonymous(self):
+        # Раньше эндпоинт был под AllowAny: аноним перебором id вытягивал
+        # платёжные реквизиты (номер MBank) любой компании.
+        response = self.client.get(f'/api/v1/companies/{self.company.id}/mbank-qr/')
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_qr_of_foreign_company_is_forbidden(self):
+        other_company, _ = self.other_tenant()
+        other_company.mbank_phone = '0777000000'
+        other_company.save(update_fields=['mbank_phone'])
+        self.auth(self.company_admin)
+
+        response = self.client.get(f'/api/v1/companies/{other_company.id}/mbank-qr/')
+
+        self.assertEqual(response.status_code, 403)
+
     def test_qr_accepts_amount_param(self):
+        self.auth(self.cashier)
+
         response = self.client.get(f'/api/v1/companies/{self.company.id}/mbank-qr/?amount=150')
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.content.startswith(b'\x89PNG'))
 
+    def test_qr_rejects_garbage_amount(self):
+        self.auth(self.cashier)
+
+        response = self.client.get(f'/api/v1/companies/{self.company.id}/mbank-qr/?amount=abc')
+
+        self.assertEqual(response.status_code, 400)
+
     def test_qr_requires_configured_phone(self):
         self.company.mbank_phone = ''
         self.company.save(update_fields=['mbank_phone'])
+        self.auth(self.cashier)
 
         response = self.client.get(f'/api/v1/companies/{self.company.id}/mbank-qr/')
 
         self.assertEqual(response.status_code, 400)
 
     def test_qr_for_missing_company_returns_404(self):
+        self.auth(self.cashier)
+
         response = self.client.get('/api/v1/companies/999999/mbank-qr/')
 
         self.assertEqual(response.status_code, 404)
 
 
 class CompanyMemberModelTests(TenantApiTestCase):
-    def test_membership_moves_user_into_company(self):
+    def test_membership_never_moves_user_out_of_his_company(self):
+        # Безусловная перезапись User.company была способом угона аккаунта:
+        # сотрудник чужой компании оказывался в компании атакующего.
+        other_company, other_manager = self.other_tenant()
+
+        CompanyMember.objects.create(company=self.company, user=other_manager, role='manager')
+
+        other_manager.refresh_from_db()
+        self.assertEqual(other_manager.company_id, other_company.id)
+
+    def test_membership_binds_user_without_company(self):
         outsider = User.objects.create_user(
             email='outsider@example.com', password='testpass123',
             first_name='Out', last_name='Sider', role='employee',

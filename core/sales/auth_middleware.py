@@ -35,38 +35,80 @@ def get_user_from_token(raw_token):
         return AnonymousUser()
 
 
+#: Метка подпротокола, по которой узнаём наш токен в Sec-WebSocket-Protocol.
+JWT_SUBPROTOCOL = 'kampa-jwt'
+
+
 class JWTAuthMiddleware(BaseMiddleware):
     """
-    Custom WebSocket middleware that authenticates users via JWT access token.
-    Token can be passed via:
-    1. Query String: ws://<host>/ws/print/?token=<jwt_access_token>
-    2. Authorization Header: Authorization: Bearer <jwt_access_token>
+    Аутентификация WebSocket по JWT access-токену.
+
+    Токен принимается тремя способами, в порядке предпочтения:
+
+    1. Sec-WebSocket-Protocol: ``kampa-jwt, <jwt_access_token>`` — так ходит
+       браузер. Заголовок, в отличие от URL, не оседает в логах прокси и в
+       истории; своего заголовка Authorization у WebSocket из браузера нет.
+    2. Authorization: ``Bearer <jwt_access_token>`` — серверные клиенты.
+    3. Query String: ``ws://<host>/ws/print/?token=<jwt_access_token>`` —
+       оставлено для Desktop Agent (см. DESKTOP_AGENT_GUIDE.md). Для него это
+       локальное соединение по описанному контракту, но новым клиентам
+       использовать этот способ не стоит: URL попадает в логи прокси.
     """
+
     async def __call__(self, scope, receive, send):
         # Default to AnonymousUser
         scope['user'] = AnonymousUser()
 
+        headers = dict(scope.get('headers', []))
         raw_token = None
 
-        # 1. Check Query String params
-        query_string = scope.get('query_string', b'').decode('utf-8')
-        query_params = urllib.parse.parse_qs(query_string)
-        if 'token' in query_params and query_params['token']:
-            raw_token = query_params['token'][0]
+        # 1. Sec-WebSocket-Protocol: "kampa-jwt, <token>"
+        offered = self._subprotocols(scope, headers)
+        if len(offered) >= 2 and offered[0] == JWT_SUBPROTOCOL:
+            raw_token = offered[1]
+            # Браузер разрывает соединение, если сервер не выбрал ни один из
+            # предложенных подпротоколов — сообщаем консьюмеру, что вернуть.
+            scope['jwt_subprotocol'] = JWT_SUBPROTOCOL
 
-        # 2. Check Authorization Header if not found in query string
+        # 2. Authorization: Bearer <token>
+        if not raw_token and b'authorization' in headers:
+            try:
+                auth_header = headers[b'authorization'].decode('utf-8')
+                if auth_header.startswith('Bearer '):
+                    raw_token = auth_header.split(' ', 1)[1]
+            except Exception:
+                pass
+
+        # 3. Query String (Desktop Agent)
         if not raw_token:
-            headers = dict(scope.get('headers', []))
-            if b'authorization' in headers:
-                try:
-                    auth_header = headers[b'authorization'].decode('utf-8')
-                    if auth_header.startswith('Bearer '):
-                        raw_token = auth_header.split(' ', 1)[1]
-                except Exception:
-                    pass
+            query_string = scope.get('query_string', b'').decode('utf-8')
+            query_params = urllib.parse.parse_qs(query_string)
+            if query_params.get('token'):
+                raw_token = query_params['token'][0]
 
         # Validate token and attach user
         if raw_token:
             scope['user'] = await get_user_from_token(raw_token)
 
         return await super().__call__(scope, receive, send)
+
+    @staticmethod
+    def _subprotocols(scope, headers):
+        """Список подпротоколов, предложенных клиентом.
+
+        ASGI-сервер обычно уже разбирает заголовок в ``scope['subprotocols']``;
+        сырой заголовок читаем как запасной вариант — не все серверы его
+        заполняют.
+        """
+        from_scope = scope.get('subprotocols') or []
+        if from_scope:
+            return [str(item).strip() for item in from_scope if str(item).strip()]
+
+        raw = headers.get(b'sec-websocket-protocol')
+        if not raw:
+            return []
+        try:
+            value = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            return []
+        return [part.strip() for part in value.split(',') if part.strip()]

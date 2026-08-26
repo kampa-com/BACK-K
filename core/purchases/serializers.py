@@ -4,9 +4,14 @@ from rest_framework import serializers
 from django.db import transaction
 from django.utils import timezone
 
+from accounts.models import User
 from companies.utils import get_request_company
-from products.models import ProductPackage
+from counterparties.models import Supplier
+from products.models import Product, ProductPackage
 from purchases.models import Purchase, PurchaseItem, PurchaseItemPackage, SupplierReturn, SupplierReturnItem
+from utils.money import validate_money_fits
+from utils.tenancy import CompanyScopedPrimaryKeyRelatedField
+from warehouses.models import Warehouse
 
 
 SUPPLIER_DRIVER_PREFIX = '[supplier_driver]'
@@ -56,6 +61,7 @@ def update_supplier_driver_note(existing_note, note=None, name=None, phone=None)
 
 class PurchaseItemSerializer(serializers.ModelSerializer):
     """Serializer for purchase item model."""
+    product = CompanyScopedPrimaryKeyRelatedField(queryset=Product.objects.all())
     product_name = serializers.CharField(source='product.name', read_only=True)
     sku = serializers.CharField(source='product.sku', read_only=True)
     barcode = serializers.CharField(source='product.barcode', read_only=True)
@@ -75,10 +81,16 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
             'price': {'required': False},
         }
 
+    def validate_price(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Цена должна быть больше нуля.')
+        return value
+
 
 class PackageAwarePurchaseItemSerializer(PurchaseItemSerializer):
-    package = serializers.PrimaryKeyRelatedField(
+    package = CompanyScopedPrimaryKeyRelatedField(
         queryset=ProductPackage.objects.filter(is_active=True),
+        company_field='product__company',
         required=False,
         allow_null=True,
         write_only=True,
@@ -141,6 +153,13 @@ class PackageAwarePurchaseItemSerializer(PurchaseItemSerializer):
 class PurchaseSerializer(serializers.ModelSerializer):
     """Serializer for purchase model."""
     items = PackageAwarePurchaseItemSerializer(many=True, read_only=False, required=False)
+    # Поставщик, склад и водитель — только свои: иначе приход оседал фантомным
+    # товаром в остатках другого арендатора, а долг вешался на его поставщика.
+    supplier = CompanyScopedPrimaryKeyRelatedField(queryset=Supplier.objects.all())
+    warehouse = CompanyScopedPrimaryKeyRelatedField(queryset=Warehouse.objects.all())
+    assigned_driver = CompanyScopedPrimaryKeyRelatedField(
+        queryset=User.objects.all(), required=False, allow_null=True,
+    )
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
@@ -188,6 +207,19 @@ class PurchaseSerializer(serializers.ModelSerializer):
         if value and value.role != 'driver':
             raise serializers.ValidationError('У выбранного пользователя должна быть роль driver.')
         return value
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        items_data = attrs.get('items')
+        if items_data:
+            total = Decimal('0.00')
+            for item in items_data:
+                price = item.get('price')
+                if price is None:
+                    price = item['product'].purchase_price
+                total += Decimal(item['quantity']) * Decimal(price)
+            validate_money_fits(total, field='items', label='Сумма закупки')
+        return attrs
 
     def create(self, validated_data):
         items_data = validated_data.pop('items', [])
@@ -665,6 +697,7 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
 
 
 class SupplierReturnItemSerializer(serializers.ModelSerializer):
+    product = CompanyScopedPrimaryKeyRelatedField(queryset=Product.objects.all())
     product_name = serializers.CharField(source='product.name', read_only=True)
     sku = serializers.CharField(source='product.sku', read_only=True)
     barcode = serializers.CharField(source='product.barcode', read_only=True)
@@ -691,6 +724,8 @@ class SupplierReturnItemSerializer(serializers.ModelSerializer):
 
 class SupplierReturnSerializer(serializers.ModelSerializer):
     items = SupplierReturnItemSerializer(many=True, required=False)
+    supplier = CompanyScopedPrimaryKeyRelatedField(queryset=Supplier.objects.all())
+    warehouse = CompanyScopedPrimaryKeyRelatedField(queryset=Warehouse.objects.all())
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)

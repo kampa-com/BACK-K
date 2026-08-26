@@ -1,13 +1,15 @@
 import io
+from decimal import Decimal, InvalidOperation
 
 from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.permissions import IsAuthenticated
 from django.shortcuts import get_object_or_404
 from utils.api import apply_ordering, apply_search, paginate_response
+from utils.money import MAX_MONEY
 
 from .models import Company, CompanyMember
 from .serializers import (
@@ -19,6 +21,10 @@ from .serializers import (
 )
 from accounts.permissions import IsSuperAdmin, IsCompanyAdmin
 from accounts.models import User
+
+#: Кто вправе заводить компанию. Раньше это мог сделать любой аутентифицированный
+#: пользователь — кассир создавал компанию и уходил из своей вместе с доступом.
+COMPANY_CREATOR_ROLES = {'super_admin', 'company_admin', 'manager'}
 
 
 class CompanyViewSet(viewsets.ModelViewSet):
@@ -32,6 +38,15 @@ class CompanyViewSet(viewsets.ModelViewSet):
         elif self.action == 'retrieve':
             return CompanyDetailSerializer
         return CompanySerializer
+
+    def create(self, request, *args, **kwargs):
+        role = getattr(request.user, 'role', None)
+        if role not in COMPANY_CREATOR_ROLES:
+            return Response(
+                {'detail': 'Создавать компании может только администратор.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().create(request, *args, **kwargs)
 
     def get_queryset(self):
         user = self.request.user
@@ -90,6 +105,19 @@ class CompanyViewSet(viewsets.ModelViewSet):
         if serializer.is_valid():
             user = get_object_or_404(User, id=serializer.validated_data['user_id'])
 
+            # Чужого сотрудника в свою компанию не забирают: раньше администратор
+            # компании добавлял пользователя другого арендатора и тот терял
+            # доступ к своим данным (а следом ему меняли пароль).
+            if (
+                user.company_id is not None
+                and user.company_id != company.id
+                and not request.user.is_super_admin
+            ):
+                return Response(
+                    {'detail': 'Пользователь уже работает в другой компании.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
             # Check if user is already a member
             if CompanyMember.objects.filter(company=company, user=user).exists():
                 return Response(
@@ -140,7 +168,6 @@ class CompanyViewSet(viewsets.ModelViewSet):
         methods=['get'],
         url_path='mbank-qr',
         url_name='mbank_qr',
-        permission_classes=[AllowAny]
     )
     def mbank_qr(self, request, pk=None):
         """Generate and return a static MBank QR-code PNG for the company.
@@ -154,7 +181,19 @@ class CompanyViewSet(viewsets.ModelViewSet):
         import qrcode
         from qrcode.image.pure import PyPNGImage
 
+        # QR отдаём только по своей компании: под AllowAny аноним перебором id
+        # вытягивал платёжные реквизиты (номер MBank) любой компании в системе.
+        # Проверяем по User.company, а не по членству: изоляция данных держится
+        # именно на нём, а строки CompanyMember есть не у всех сотрудников.
         company = get_object_or_404(Company, pk=pk)
+        if (
+            not request.user.is_super_admin
+            and company.id != getattr(request.user, 'company_id', None)
+        ):
+            return Response(
+                {'detail': 'QR доступен только для своей компании.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         if not company.mbank_phone:
             return Response(
@@ -170,6 +209,20 @@ class CompanyViewSet(viewsets.ModelViewSet):
             phone = '+' + phone
 
         amount = request.query_params.get('amount', '').strip()
+        if amount:
+            try:
+                parsed_amount = Decimal(amount)
+            except InvalidOperation:
+                return Response(
+                    {'detail': 'Некорректная сумма.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if parsed_amount <= 0 or parsed_amount > MAX_MONEY:
+                return Response(
+                    {'detail': 'Сумма должна быть больше нуля и не превышать допустимую.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            amount = f'{parsed_amount:f}'
 
         # Build QR content
         # tel: URI is universally recognized by MBank, Elsom, OДО and other

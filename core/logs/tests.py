@@ -97,8 +97,24 @@ class SystemErrorLogApiTests(TenantApiTestCase):
             endpoint='/api/v1/purchases/', method='GET', message='ValueError: theirs',
         )
 
-    def test_employee_sees_only_own_company_errors(self):
+    def test_cashier_cannot_read_error_log(self):
+        # В журнале лежат трейсбеки и тела чужих запросов — рядовому сотруднику
+        # там делать нечего.
+        self.auth(self.cashier)
+
+        self.assertEqual(self.client.get('/api/v1/system-errors/').status_code, 403)
+        self.assertEqual(self.client.get('/api/v1/system-errors/stats/').status_code, 403)
+        self.assertEqual(
+            self.client.get(f'/api/v1/system-errors/{self.own_error.id}/').status_code, 403
+        )
+
+    def test_manager_cannot_read_error_log(self):
         self.auth(self.manager)
+
+        self.assertEqual(self.client.get('/api/v1/system-errors/').status_code, 403)
+
+    def test_company_admin_sees_only_own_company_errors(self):
+        self.auth(self.company_admin)
 
         response = self.client.get('/api/v1/system-errors/')
 
@@ -122,7 +138,7 @@ class SystemErrorLogApiTests(TenantApiTestCase):
         self.assertEqual(by_search.data['count'], 1)
 
     def test_retrieve_returns_full_card(self):
-        self.auth(self.manager)
+        self.auth(self.company_admin)
 
         response = self.client.get(f'/api/v1/system-errors/{self.own_error.id}/')
 
@@ -132,14 +148,14 @@ class SystemErrorLogApiTests(TenantApiTestCase):
         self.assertEqual(response.data['user_full_name'], self.manager.get_full_name())
 
     def test_retrieve_foreign_error_returns_404(self):
-        self.auth(self.manager)
+        self.auth(self.company_admin)
 
         response = self.client.get(f'/api/v1/system-errors/{self.foreign_error.id}/')
 
         self.assertEqual(response.status_code, 404)
 
     def test_stats_counts_unresolved_and_critical(self):
-        self.auth(self.manager)
+        self.auth(self.company_admin)
 
         response = self.client.get('/api/v1/system-errors/stats/')
 
@@ -148,7 +164,7 @@ class SystemErrorLogApiTests(TenantApiTestCase):
         })
 
     def test_resolve_marks_error_and_stores_note(self):
-        self.auth(self.manager)
+        self.auth(self.company_admin)
 
         response = self.client.post(
             f'/api/v1/system-errors/{self.own_error.id}/resolve/',
@@ -159,11 +175,11 @@ class SystemErrorLogApiTests(TenantApiTestCase):
         self.own_error.refresh_from_db()
         self.assertTrue(self.own_error.is_resolved)
         self.assertEqual(self.own_error.resolution_note, 'починили')
-        self.assertEqual(self.own_error.resolved_by_id, self.manager.id)
+        self.assertEqual(self.own_error.resolved_by_id, self.company_admin.id)
         self.assertIsNotNone(self.own_error.resolved_at)
 
     def test_resolve_works_without_note(self):
-        self.auth(self.manager)
+        self.auth(self.company_admin)
 
         response = self.client.post(f'/api/v1/system-errors/{self.own_error.id}/resolve/', {}, format='json')
 

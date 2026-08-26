@@ -1,8 +1,12 @@
 from rest_framework import serializers
 from django.utils import timezone
 
+from accounts.models import User
 from companies.utils import get_request_company
 from finance.models import Cashbox, CashOperation, CashShift, EmployeeSalary, Payment, FinanceTransaction
+from purchases.models import Purchase
+from sales.models import Sale
+from utils.tenancy import CompanyScopedPrimaryKeyRelatedField
 
 
 class CashboxSerializer(serializers.ModelSerializer):
@@ -35,7 +39,7 @@ class CashboxListSerializer(serializers.ModelSerializer):
 
 class OpenShiftSerializer(serializers.Serializer):
     """Открытие кассовой смены."""
-    cashbox = serializers.PrimaryKeyRelatedField(queryset=Cashbox.objects.all())
+    cashbox = CompanyScopedPrimaryKeyRelatedField(queryset=Cashbox.objects.all())
     opening_amount = serializers.DecimalField(max_digits=12, decimal_places=2, default=0)
     opening_note = serializers.CharField(required=False, allow_blank=True, default='')
 
@@ -106,6 +110,13 @@ class CashShiftListSerializer(serializers.ModelSerializer):
 
 class CashOperationSerializer(serializers.ModelSerializer):
     """Сериализатор для операций внесения/выемки."""
+    # Касса и смена — только своей компании: подстановка чужого id уводила
+    # выемку в Z-отчёт другого арендатора и вешала на его кассира недостачу.
+    shift = CompanyScopedPrimaryKeyRelatedField(queryset=CashShift.objects.all())
+    # Кассу можно не передавать — она берётся из смены (см. create).
+    cashbox = CompanyScopedPrimaryKeyRelatedField(
+        queryset=Cashbox.objects.all(), required=False,
+    )
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
     operation_type_display = serializers.CharField(source='get_operation_type_display', read_only=True)
 
@@ -147,6 +158,16 @@ class CashOperationSerializer(serializers.ModelSerializer):
 
 class PaymentSerializer(serializers.ModelSerializer):
     """Serializer for payments."""
+    cashbox = CompanyScopedPrimaryKeyRelatedField(queryset=Cashbox.objects.all())
+    sale = CompanyScopedPrimaryKeyRelatedField(
+        queryset=Sale.objects.all(), required=False, allow_null=True,
+    )
+    purchase = CompanyScopedPrimaryKeyRelatedField(
+        queryset=Purchase.objects.all(), required=False, allow_null=True,
+    )
+    shift = CompanyScopedPrimaryKeyRelatedField(
+        queryset=CashShift.objects.all(), required=False, allow_null=True,
+    )
     cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
     sale_number = serializers.CharField(source='sale.number', read_only=True)
     purchase_number = serializers.CharField(source='purchase.number', read_only=True)
@@ -220,7 +241,7 @@ class PaymentListSerializer(serializers.ModelSerializer):
 class SalePaymentLineSerializer(serializers.Serializer):
     """Одна строка составной оплаты чека."""
     method = serializers.ChoiceField(choices=Payment.METHOD_CHOICES)
-    cashbox = serializers.PrimaryKeyRelatedField(queryset=Cashbox.objects.all())
+    cashbox = CompanyScopedPrimaryKeyRelatedField(queryset=Cashbox.objects.all())
     amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0)
 
     def validate_amount(self, value):
@@ -233,7 +254,7 @@ class SaleMixedPaySerializer(serializers.Serializer):
     """Составная оплата одного чека несколькими способами."""
     payments = SalePaymentLineSerializer(many=True)
     complete_sale = serializers.BooleanField(default=True)
-    shift = serializers.PrimaryKeyRelatedField(
+    shift = CompanyScopedPrimaryKeyRelatedField(
         queryset=CashShift.objects.filter(status='open'),
         required=False,
         allow_null=True,
@@ -249,6 +270,9 @@ class SaleMixedPaySerializer(serializers.Serializer):
 
 class ManualExpenseSerializer(serializers.ModelSerializer):
     """Serializer for standalone expenses not linked to sale or purchase."""
+    # Без сужения расход проводился по кассе чужой компании и уводил её баланс
+    # в минус — при этом сам платёж лежал в компании атакующего.
+    cashbox = CompanyScopedPrimaryKeyRelatedField(queryset=Cashbox.objects.all())
     cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
 
@@ -337,6 +361,8 @@ class FinanceTransactionSerializer(serializers.ModelSerializer):
 
 class EmployeeSalarySerializer(serializers.ModelSerializer):
     """Serializer for employee salaries."""
+    employee = CompanyScopedPrimaryKeyRelatedField(queryset=User.objects.all())
+    cashbox = CompanyScopedPrimaryKeyRelatedField(queryset=Cashbox.objects.all())
     employee_name = serializers.CharField(source='employee.get_full_name', read_only=True)
     cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)

@@ -2,8 +2,9 @@ from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+
+from accounts.permissions import IsCompanyAdmin
 
 from utils.api import paginate_response
 from utils.tenancy import scope_queryset_to_company
@@ -15,14 +16,18 @@ from .serializers import ResolveSystemErrorSerializer, SystemErrorLogSerializer
 class SystemErrorLogViewSet(viewsets.ReadOnlyModelViewSet):
     """Панель «Ошибки системы».
 
-    super_admin (владелец сервиса) видит все ошибки, сотрудник компании — только
-    ошибки своей компании. Записи создаёт middleware, руками их не заводят,
+    super_admin (владелец сервиса) видит все ошибки, администратор компании —
+    только ошибки своей. Записи создаёт middleware, руками их не заводят,
     поэтому вьюсет только на чтение + действие «отметить решённой».
+
+    Рядовым сотрудникам журнал закрыт: middleware пишет в него полный трейсбек
+    и сырое тело запроса, поэтому кассир читал там пароли администратора,
+    внутренние пути кода и IP чужих рабочих мест.
     """
 
     queryset = SystemErrorLog.objects.select_related('company', 'user', 'resolved_by')
     serializer_class = SystemErrorLogSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsCompanyAdmin]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['company', 'level', 'is_resolved', 'method']
     search_fields = ['message', 'endpoint', 'module', 'user__email']

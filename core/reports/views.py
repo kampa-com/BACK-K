@@ -6,7 +6,8 @@ from django.http import HttpResponse
 from django.db.models import DecimalField, ExpressionWrapper, F, Sum
 from django.db.models import Q
 from django.utils import timezone
-from rest_framework.exceptions import NotFound
+from django.utils.dateparse import parse_date
+from rest_framework.exceptions import NotFound, ValidationError as DRFValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -28,17 +29,44 @@ MONEY_FIELD = DecimalField(max_digits=14, decimal_places=2)
 
 
 def parse_report_dates(request):
+    """Границы периода отчёта.
+
+    Строки из query params раньше уходили в ``date__range`` как есть: мусор
+    вместо даты давал необработанный ValidationError и 500 на любом отчёте,
+    а перевёрнутый период молча возвращал нули, которые бухгалтер принимал
+    за реальные.
+    """
     start_date = request.query_params.get('start_date')
     end_date = request.query_params.get('end_date')
     period = request.query_params.get('period')
 
     if start_date and end_date:
-        return start_date, end_date
+        start = _parse_report_date(start_date, 'start_date')
+        end = _parse_report_date(end_date, 'end_date')
+        if start > end:
+            raise DRFValidationError({
+                'end_date': 'Конец периода не может быть раньше начала.'
+            })
+        return start, end
 
     if period:
         return get_date_range(period)
 
     return get_date_range('month')
+
+
+def _parse_report_date(value, field):
+    try:
+        # parse_date отдаёт None на «не дату» и бросает ValueError на дату вне
+        # диапазона (2026-13-45) — снаружи это одинаково некорректный ввод.
+        parsed = parse_date(str(value).strip())
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise DRFValidationError({
+            field: 'Неверный формат даты, ожидается ГГГГ-ММ-ДД.'
+        })
+    return parsed
 
 
 def serialize_decimal(value):

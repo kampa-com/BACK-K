@@ -7,6 +7,26 @@ from counterparties.models import Customer
 from .models import User
 
 
+class RoleAssignmentMixin:
+    """Кто какие роли вправе выдавать.
+
+    Роль была обычным записываемым полем: администратор компании присваивал
+    себе (и своим сотрудникам) ``super_admin`` и получал панель владельца
+    сервиса — список всех компаний, их выручку и кнопку блокировки.
+    """
+
+    def validate_role(self, value):
+        request = self.context.get('request')
+        actor = getattr(request, 'user', None)
+
+        if value == 'super_admin' and not getattr(actor, 'is_super_admin', False):
+            raise serializers.ValidationError(
+                'Роль владельца сервиса может выдавать только владелец сервиса.'
+            )
+
+        return value
+
+
 class AgentCustomerAssignmentMixin:
     assigned_customer_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1),
@@ -127,7 +147,7 @@ class UserListSerializer(serializers.ModelSerializer):
         fields = ('id', 'email', 'full_name', 'role', 'role_display', 'agent_price_type', 'agent_price_type_display', 'is_active')
 
 
-class UserAdminCreateSerializer(AgentCustomerAssignmentMixin, serializers.ModelSerializer):
+class UserAdminCreateSerializer(RoleAssignmentMixin, AgentCustomerAssignmentMixin, serializers.ModelSerializer):
     """Serializer for admin-created users."""
     password = serializers.CharField(write_only=True, min_length=6)
     full_name = serializers.CharField(source='get_full_name', read_only=True)
@@ -170,7 +190,7 @@ class UserUpdateSerializer(serializers.ModelSerializer):
         fields = ('first_name', 'last_name', 'phone')
 
 
-class UserAdminUpdateSerializer(AgentCustomerAssignmentMixin, serializers.ModelSerializer):
+class UserAdminUpdateSerializer(RoleAssignmentMixin, AgentCustomerAssignmentMixin, serializers.ModelSerializer):
     """Serializer for admin user updates."""
     full_name = serializers.CharField(source='get_full_name', read_only=True)
     assigned_customer_ids = serializers.ListField(
@@ -192,6 +212,16 @@ class UserAdminUpdateSerializer(AgentCustomerAssignmentMixin, serializers.ModelS
 
     def update(self, instance, validated_data):
         assigned_customer_ids = validated_data.pop('assigned_customer_ids', None)
+        # Роль и блокировка меняют объём прав, поэтому уже выданные токены надо
+        # обесценить: иначе новые права (или отзыв старых) действуют без
+        # перелогина, а заблокированный сотрудник продолжает работать.
+        privileges_changed = (
+            ('role' in validated_data and validated_data['role'] != instance.role)
+            or ('is_active' in validated_data and validated_data['is_active'] != instance.is_active)
+        )
+        if privileges_changed:
+            validated_data['token_version'] = instance.token_version + 1
+
         user = super().update(instance, validated_data)
         self._sync_assigned_customers(user, assigned_customer_ids)
         return user

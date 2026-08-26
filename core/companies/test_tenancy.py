@@ -7,15 +7,29 @@
 from datetime import date
 from decimal import Decimal
 
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from accounts.models import User
 from companies.models import Company, CompanyMember
-from counterparties.models import Customer
+from counterparties.models import Customer, Supplier
 from finance.models import Cashbox
 from products.models import Product
 from sales.models import Sale, SaleItem
 from warehouses.models import Stock, Warehouse
+
+
+def error_fields(response):
+    """Поля с ошибками из ответа 400.
+
+    Обработчик исключений заворачивает ошибки сериализатора в ключ ``errors``,
+    а ошибки, поднятые прямо во вьюхе, отдаёт плоским словарём — тестам нужен
+    один способ до них добраться.
+    """
+    data = response.data
+    if isinstance(data, dict) and isinstance(data.get('errors'), dict):
+        return data['errors']
+    return data
 
 
 class TenantIsolationTests(APITestCase):
@@ -164,13 +178,15 @@ class TenantIsolationTests(APITestCase):
 
         response = self.client.get('/api/v1/reports/dashboard/')
 
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data['summary']['sales_count'], 1)
         self.assertEqual(response.data['summary']['sales_total'], '100.00')
 
-    def _make_sale(self, company, product, user, amount):
+    def _make_sale(self, company, product, user, amount, sale_date=None):
         sale = Sale.objects.create(
-            number=f'S-{company.id}-{product.id}', date=date(2026, 7, 16), company=company,
+            number=f'S-{company.id}-{product.id}',
+            date=sale_date or timezone.localdate(),
+            company=company,
             warehouse=Warehouse.objects.get(company=company), sale_type='retail',
             retail_customer_name='Покупатель', created_by=user,
         )
@@ -251,6 +267,250 @@ class TenantIsolationTests(APITestCase):
 
         user.refresh_from_db()
         self.assertEqual(user.company, self.company_b)
+
+    # --- вложенные ссылки в теле запроса ---
+    #
+    # CompanyScopedMixin сужает только выборку вьюсета. Пока вложенные
+    # PrimaryKeyRelatedField принимали любой существующий id, изоляция
+    # обходилась подстановкой чужого pk прямо в тело запроса.
+
+    def test_sale_cannot_use_foreign_warehouse_and_product(self):
+        Stock.objects.update_or_create(
+            warehouse=self.warehouse_b, product=self.product_b,
+            defaults={'quantity': Decimal('100.00')},
+        )
+        self.client.force_authenticate(self.manager_a)
+
+        response = self.client.post('/api/v1/sales/', {
+            'date': '2026-07-16',
+            'sale_type': 'retail',
+            'retail_customer_name': 'Вор',
+            'warehouse': self.warehouse_b.id,
+            'items': [{'product': self.product_b.id, 'quantity': '7.00', 'price': '1.00'}],
+        }, format='json')
+
+        self.assertEqual(response.status_code, 400, response.data)
+        stock = Stock.objects.get(warehouse=self.warehouse_b, product=self.product_b)
+        self.assertEqual(stock.quantity, Decimal('100.00'))
+
+    def test_sale_cannot_be_attached_to_foreign_customer(self):
+        foreign_customer = Customer.objects.get(company=self.company_b)
+        self.client.force_authenticate(self.manager_a)
+
+        response = self.client.post('/api/v1/sales/', {
+            'date': '2026-07-16',
+            'sale_type': 'wholesale',
+            'customer': foreign_customer.id,
+            'warehouse': self.warehouse_a.id,
+            'items': [{'product': self.product_a.id, 'quantity': '1.00', 'price': '10.00'}],
+        }, format='json')
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('customer', error_fields(response))
+
+    def test_purchase_cannot_receive_into_foreign_warehouse(self):
+        supplier = Supplier.objects.create(
+            name='Поставщик А', company=self.company_a, created_by=self.manager_a,
+        )
+        self.client.force_authenticate(self.manager_a)
+
+        response = self.client.post('/api/v1/purchases/', {
+            'date': '2026-07-16',
+            'supplier': supplier.id,
+            'warehouse': self.warehouse_b.id,
+            'items': [{'product': self.product_a.id, 'quantity': '5.00', 'price': '10.00'}],
+        }, format='json')
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('warehouse', error_fields(response))
+
+    def test_expense_cannot_drain_foreign_cashbox(self):
+        foreign_cashbox = Cashbox.objects.create(
+            name='Касса Бета', company=self.company_b, created_by=self.manager_b,
+        )
+        self.client.force_authenticate(self.manager_a)
+
+        response = self.client.post('/api/v1/expenses/', {
+            'date': '2026-07-16',
+            'cashbox': foreign_cashbox.id,
+            'method': 'cash',
+            'amount': '50000.00',
+            'note': 'Вывод',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 400, response.data)
+        foreign_cashbox.refresh_from_db()
+        self.assertEqual(foreign_cashbox.balance, Decimal('0.00'))
+
+    def test_sale_total_overflow_is_rejected_before_commit(self):
+        """Перебор разрядности не должен коммитить продажу и ронять список.
+
+        Сумма сверх DecimalField(max_digits=12) проходила все проверки,
+        списывала склад и падала уже на сериализации ответа: клиент получал
+        500, а битая строка навсегда роняла GET /sales/.
+        """
+        Stock.objects.update_or_create(
+            warehouse=self.warehouse_a, product=self.product_a,
+            defaults={'quantity': Decimal('1000.00')},
+        )
+        self.client.force_authenticate(self.manager_a)
+
+        response = self.client.post('/api/v1/sales/', {
+            'date': '2026-07-16',
+            'sale_type': 'retail',
+            'retail_customer_name': 'Переполнение',
+            'warehouse': self.warehouse_a.id,
+            'items': [{
+                'product': self.product_a.id,
+                'quantity': '10.00',
+                'price': '9999999999.99',
+            }],
+        }, format='json')
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Sale.objects.filter(company=self.company_a).exists())
+        self.assertEqual(self.client.get('/api/v1/sales/').status_code, 200)
+
+    def test_sale_price_must_be_positive(self):
+        Stock.objects.update_or_create(
+            warehouse=self.warehouse_a, product=self.product_a,
+            defaults={'quantity': Decimal('1000.00')},
+        )
+        self.client.force_authenticate(self.manager_a)
+
+        for price in ('-500.00', '0.00'):
+            with self.subTest(price=price):
+                response = self.client.post('/api/v1/sales/', {
+                    'date': '2026-07-16',
+                    'sale_type': 'retail',
+                    'retail_customer_name': 'Минус',
+                    'warehouse': self.warehouse_a.id,
+                    'items': [{
+                        'product': self.product_a.id,
+                        'quantity': '10.00',
+                        'price': price,
+                    }],
+                }, format='json')
+
+                self.assertEqual(response.status_code, 400, response.data)
+
+
+class RoleEscalationTests(APITestCase):
+    """Роль владельца сервиса нельзя выдать себе или своему сотруднику."""
+
+    def setUp(self):
+        self.company = Company.objects.create(name='Альфа', inn='1111111111')
+        self.company_admin = User.objects.create_user(
+            email='admin-a@example.com', password='pass12345',
+            first_name='Админ', last_name='Компании', role='company_admin',
+            company=self.company,
+        )
+        self.cashier = User.objects.create_user(
+            email='cashier-a@example.com', password='pass12345',
+            first_name='Кассир', last_name='Компании', role='cashier',
+            company=self.company,
+        )
+        # Членство нужно, чтобы запрос дошёл до add_member: без него вьюсет
+        # отвечает 404 ещё на get_object().
+        CompanyMember.objects.create(
+            company=self.company, user=self.company_admin, role='owner',
+        )
+
+    def test_company_admin_cannot_promote_himself_to_super_admin(self):
+        self.client.force_authenticate(self.company_admin)
+
+        response = self.client.patch(
+            f'/api/v1/users/{self.company_admin.id}/', {'role': 'super_admin'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.company_admin.refresh_from_db()
+        self.assertEqual(self.company_admin.role, 'company_admin')
+
+    def test_company_admin_cannot_mint_super_admins(self):
+        self.client.force_authenticate(self.company_admin)
+
+        response = self.client.patch(
+            f'/api/v1/users/{self.cashier.id}/', {'role': 'super_admin'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.cashier.refresh_from_db()
+        self.assertEqual(self.cashier.role, 'cashier')
+
+    def test_role_change_invalidates_issued_tokens(self):
+        """Новые права не должны действовать на уже выданном токене."""
+        self.client.force_authenticate(self.company_admin)
+        before = self.cashier.token_version
+
+        response = self.client.patch(
+            f'/api/v1/users/{self.cashier.id}/', {'role': 'manager'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.cashier.refresh_from_db()
+        self.assertEqual(self.cashier.role, 'manager')
+        self.assertEqual(self.cashier.token_version, before + 1)
+
+    def test_cashier_cannot_create_company_and_leave_his_own(self):
+        self.client.force_authenticate(self.cashier)
+
+        response = self.client.post(
+            '/api/v1/companies/', {'name': 'Левая компания', 'inn': '2222222222'}, format='json'
+        )
+
+        self.assertEqual(response.status_code, 403, response.data)
+        self.cashier.refresh_from_db()
+        self.assertEqual(self.cashier.company_id, self.company.id)
+
+    def test_add_member_cannot_kidnap_user_of_another_company(self):
+        other_company = Company.objects.create(name='Бета', inn='3333333333')
+        victim = User.objects.create_user(
+            email='victim-b@example.com', password='pass12345',
+            first_name='Жертва', last_name='Бета', role='manager',
+            company=other_company,
+        )
+        self.client.force_authenticate(self.company_admin)
+
+        response = self.client.post(f'/api/v1/companies/{self.company.id}/add_member/', {
+            'user_id': victim.id,
+            'role': 'manager',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 403, response.data)
+        victim.refresh_from_db()
+        self.assertEqual(victim.company_id, other_company.id)
+
+
+class ReportPeriodValidationTests(APITestCase):
+    """Мусор в периоде отчёта — это 400, а не 500 и не тихие нули."""
+
+    def setUp(self):
+        self.company = Company.objects.create(name='Альфа', inn='1111111111')
+        self.manager = User.objects.create_user(
+            email='manager-r@example.com', password='pass12345',
+            first_name='Менеджер', last_name='Отчётов', role='manager',
+            company=self.company,
+        )
+        self.client.force_authenticate(self.manager)
+
+    def test_garbage_date_returns_400(self):
+        for value in ('not-a-date', '2026-13-45', '31.12.2026'):
+            with self.subTest(value=value):
+                response = self.client.get(
+                    f'/api/v1/reports/dashboard/?start_date={value}&end_date=2026-12-31'
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('start_date', error_fields(response))
+
+    def test_inverted_period_returns_400(self):
+        response = self.client.get(
+            '/api/v1/reports/dashboard/?start_date=2026-12-31&end_date=2026-01-01'
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('end_date', error_fields(response))
 
 
 class BlockedCompanyTests(APITestCase):

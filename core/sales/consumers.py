@@ -31,7 +31,10 @@ class PrinterConsumer(AsyncJsonWebsocketConsumer):
         for group in self.groups_to_join:
             await self.channel_layer.group_add(group, self.channel_name)
 
-        await self.accept()
+        # Если клиент прислал токен подпротоколом, его обязательно надо выбрать
+        # в ответе: браузер рвёт соединение, когда сервер не подтвердил ни один
+        # из предложенных подпротоколов.
+        await self.accept(self.scope.get('jwt_subprotocol'))
 
         logger.info(f"Desktop Agent connected for user ID {user.id} ({user.email}).")
 

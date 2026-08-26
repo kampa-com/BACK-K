@@ -5,11 +5,15 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
+from accounts.models import User
 from companies.utils import get_request_company
+from counterparties.models import Customer
 from products.models import Product, ProductPackage
 from sales.models import Sale, SaleExpense, SaleItem, SaleItemPackage, SaleReturn, SaleReturnItem
 from sales.stock import validate_stock_availability
-from warehouses.models import Stock, StockMovement
+from utils.money import validate_money_fits
+from utils.tenancy import CompanyScopedPrimaryKeyRelatedField
+from warehouses.models import Stock, StockMovement, Warehouse
 
 
 def validate_sale_stock_availability(warehouse, items_data, instance=None):
@@ -67,6 +71,12 @@ def resolve_sale_price_type(customer=None, assigned_agent=None):
 class SaleItemSerializer(serializers.ModelSerializer):
     """Serializer for sale item model."""
     id = serializers.IntegerField(required=False)
+    # Товар только своей компании: обычный PrimaryKeyRelatedField принимал любой
+    # существующий id и позволял продать товар чужого арендатора.
+    product = CompanyScopedPrimaryKeyRelatedField(
+        queryset=Product.objects.all(),
+        required=False,
+    )
     product_name = serializers.CharField(source='product.name', read_only=True)
     barcode = serializers.CharField(source='product.barcode', read_only=True)
     unit = serializers.CharField(source='product.unit', read_only=True)
@@ -82,7 +92,6 @@ class SaleItemSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ('sale',)
         extra_kwargs = {
-            'product': {'required': False},
             'price': {'required': False},
         }
 
@@ -97,7 +106,11 @@ class SaleItemSerializer(serializers.ModelSerializer):
 
         if barcode:
             from products.models import ProductPackage
-            barcode_product, _, weight_kg = Product.find_by_barcode(barcode)
+            # Штрих-код ищем только среди товаров своей компании: иначе
+            # сканирование чужого кода снова уводило продажу к другому арендатору.
+            barcode_product, _, weight_kg = Product.find_by_barcode(
+                barcode, company=self._request_company()
+            )
             if not barcode_product:
                 raise serializers.ValidationError({
                     'product_barcode': 'Товар с таким штрих-кодом не найден.'
@@ -126,12 +139,24 @@ class SaleItemSerializer(serializers.ModelSerializer):
                 'quantity': 'Количество должно быть больше нуля.'
             })
 
+        if attrs.get('price') is not None and attrs['price'] <= 0:
+            # Ноль — товар уходит бесплатно, минус — выручка уезжает в минус,
+            # а склад в обоих случаях списывается.
+            raise serializers.ValidationError({
+                'price': 'Цена должна быть больше нуля.'
+            })
+
         return attrs
+
+    def _request_company(self):
+        request = self.context.get('request')
+        return getattr(getattr(request, 'user', None), 'company', None)
 
 
 class PackageAwareSaleItemSerializer(SaleItemSerializer):
-    package = serializers.PrimaryKeyRelatedField(
+    package = CompanyScopedPrimaryKeyRelatedField(
         queryset=ProductPackage.objects.filter(is_active=True),
+        company_field='product__company',
         required=False,
         allow_null=True,
         write_only=True,
@@ -187,6 +212,23 @@ class PackageAwareSaleItemSerializer(SaleItemSerializer):
 class SaleSerializer(serializers.ModelSerializer):
     """Serializer for sale model."""
     items = PackageAwareSaleItemSerializer(many=True, read_only=False, required=False)
+    # Склад, клиент и агент — только свои: без сужения продажа компании A
+    # списывала остатки со склада компании B и висела на её клиенте.
+    warehouse = CompanyScopedPrimaryKeyRelatedField(
+        queryset=Warehouse.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    customer = CompanyScopedPrimaryKeyRelatedField(
+        queryset=Customer.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    assigned_agent = CompanyScopedPrimaryKeyRelatedField(
+        queryset=User.objects.all(),
+        required=False,
+        allow_null=True,
+    )
     customer_name = serializers.SerializerMethodField()
     customer_phone = serializers.SerializerMethodField()
     warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
@@ -245,11 +287,6 @@ class SaleSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at', 'submitted_to_admin_at', 'created_by', 'company',
             'cashier'
         )
-        extra_kwargs = {
-            'customer': {'required': False, 'allow_null': True},
-            'warehouse': {'required': False, 'allow_null': True},
-        }
-
     def get_customer_name(self, obj):
         if obj.customer:
             return obj.customer.name
@@ -359,8 +396,34 @@ class SaleSerializer(serializers.ModelSerializer):
 
         if items_data is not None:
             validate_sale_stock_availability(warehouse, items_data, instance=self.instance)
+            self._validate_total_fits(items_data)
 
         return attrs
+
+    def _validate_total_fits(self, items_data):
+        """Сумма чека обязана влезать в DecimalField(max_digits=12).
+
+        Раньше перебор разрядности проходил все проверки, коммитился вместе со
+        списанием склада и падал только на сериализации ответа: клиент получал
+        500, а строка оставалась в базе и роняла весь список продаж.
+        """
+        total = Decimal('0.00')
+        for item in items_data:
+            price = item.get('price')
+            if price is None:
+                package = item.get('package')
+                if package is not None:
+                    package_price = item.get('package_price')
+                    if package_price is None:
+                        package_price = package.get_price_for_type(
+                            resolve_sale_price_type()
+                        )
+                    price = package_price / package.units_count
+                else:
+                    price = item['product'].get_price_for_type('standard')
+            total += Decimal(item['quantity']) * Decimal(price)
+
+        validate_money_fits(total, field='items', label='Сумма продажи')
 
     def create(self, validated_data):
         items_data = validated_data.pop('items', [])
@@ -643,6 +706,7 @@ class SaleExpenseSerializer(serializers.ModelSerializer):
 
 class SaleReturnItemSerializer(serializers.ModelSerializer):
     """Serializer for customer return item."""
+    product = CompanyScopedPrimaryKeyRelatedField(queryset=Product.objects.all())
     product_name = serializers.CharField(source='product.name', read_only=True)
     total = serializers.ReadOnlyField()
 
@@ -657,6 +721,11 @@ class SaleReturnItemSerializer(serializers.ModelSerializer):
     def validate_quantity(self, value):
         if value <= 0:
             raise serializers.ValidationError('Количество должно быть больше нуля.')
+        return value
+
+    def validate_price(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Цена возврата должна быть больше нуля.')
         return value
 
 
@@ -715,8 +784,29 @@ class SaleReturnSerializer(serializers.ModelSerializer):
 
         if items_data is not None and sale:
             self._validate_return_quantities(sale, items_data)
+            self._validate_return_prices(sale, items_data)
 
         return attrs
+
+    def _validate_return_prices(self, sale, items_data):
+        """Возврат нельзя оформить дороже продажи.
+
+        Цена в строке возврата была необязательной и ни с чем не сверялась:
+        продажу на 10 сомов возвращали на 9 999 999.99 и выносили кассу.
+        """
+        sold_prices = {item.product_id: item.price for item in sale.items.all()}
+        for item_data in items_data:
+            price = item_data.get('price')
+            if price is None:
+                continue
+            sold_price = sold_prices.get(item_data['product'].id)
+            if sold_price is None:
+                # Товара нет в продаже — это поймает _validate_return_quantities.
+                continue
+            if price > sold_price:
+                raise serializers.ValidationError({
+                    'items': f'Цена возврата больше цены продажи. Продано по {sold_price}.'
+                })
 
     def _validate_return_quantities(self, sale, items_data):
         requested_by_product = {}

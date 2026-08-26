@@ -12,6 +12,7 @@
 (например ``'warehouse__company'``).
 """
 
+from rest_framework import serializers
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
 
@@ -94,3 +95,33 @@ class CompanyScopedMixin:
             )
 
         serializer.save(company_id=company_id)
+
+
+class CompanyScopedPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
+    """PK-поле, суженное до компании автора запроса.
+
+    Обычный ``PrimaryKeyRelatedField`` принимает любой существующий id, поэтому
+    изоляция арендаторов обходилась подстановкой чужого pk прямо в тело запроса:
+    ``CompanyScopedMixin`` сужает только выборку вьюсета, но не вложенные ссылки.
+
+    ``company_field`` — путь до компании от связанной модели
+    (например ``'product__company'`` для упаковки товара).
+    """
+
+    default_error_messages = {
+        **serializers.PrimaryKeyRelatedField.default_error_messages,
+        'does_not_exist': 'Объект с pk={pk_value} не найден или принадлежит другой компании.',
+    }
+
+    def __init__(self, **kwargs):
+        self.company_field = kwargs.pop('company_field', 'company')
+        super().__init__(**kwargs)
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        request = self.context.get('request')
+        if request is None:
+            # Сериализатор собран во внутреннем коде (команда, сигнал) — там
+            # запроса нет и сужать не по кому.
+            return queryset
+        return scope_queryset_to_company(queryset, request.user, self.company_field)

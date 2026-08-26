@@ -48,6 +48,36 @@ class PrinterWebSocketTests(TransactionTestCase):
         self.assertEqual(welcome['user_id'], self.cashier.id)
         await communicator.disconnect()
 
+    async def test_valid_token_in_subprotocol_connects(self):
+        """Браузерный способ: токен в Sec-WebSocket-Protocol, а не в URL.
+
+        В query-строке JWT оседает в логах прокси и в истории соединений;
+        своего заголовка Authorization у WebSocket из браузера нет.
+        """
+        communicator, connected = await self._connect(
+            '/ws/print/',
+            subprotocols=['kampa-jwt', token_for(self.cashier)],
+        )
+        self.assertTrue(connected)
+
+        welcome = await communicator.receive_json_from()
+        self.assertEqual(welcome['user_id'], self.cashier.id)
+        await communicator.disconnect()
+
+    async def test_subprotocol_without_token_is_rejected(self):
+        communicator, connected = await self._connect(
+            '/ws/print/', subprotocols=['kampa-jwt'],
+        )
+        self.assertFalse(connected)
+        await communicator.disconnect()
+
+    async def test_garbage_token_in_subprotocol_is_rejected(self):
+        communicator, connected = await self._connect(
+            '/ws/print/', subprotocols=['kampa-jwt', 'not-a-jwt'],
+        )
+        self.assertFalse(connected)
+        await communicator.disconnect()
+
     async def test_valid_token_in_authorization_header_connects(self):
         communicator, connected = await self._connect(
             '/ws/print/',
