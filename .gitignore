@@ -72,7 +72,6 @@ celerybeat.pid
 *.tmp
 
 # Logs
-logs/
 *.log
 
 # OS
