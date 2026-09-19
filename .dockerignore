@@ -9,6 +9,5 @@ __pycache__
 core/db.sqlite3
 core/staticfiles
 core/media
-core/logs
 .env
 kampa_drf.zip
