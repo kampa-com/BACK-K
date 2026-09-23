@@ -57,7 +57,8 @@ INSTALLED_APPS = [
     # Local apps
     'accounts.apps.AccountsConfig',
     'companies.apps.CompaniesConfig',
-    'logs.apps.LogsConfig',
+    # 'logs.apps.LogsConfig',
+    'core.logs',
     'products.apps.ProductsConfig',
     'warehouses.apps.WarehousesConfig',
     'counterparties.apps.CounterpartiesConfig',
