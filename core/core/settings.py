@@ -52,7 +52,7 @@ INSTALLED_APPS = [
     'corsheaders',
     'django_filters',
     'drf_yasg',
-    'djoser',
+    'djoser',   
 
     # Local apps
     'accounts.apps.AccountsConfig',
