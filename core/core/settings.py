@@ -328,6 +328,9 @@ DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='noreply@moysklad.com'
 
 
 # Logging
+LOGS_DIR = BASE_DIR / 'runtime_logs'
+LOGS_DIR.mkdir(exist_ok=True)
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
@@ -344,7 +347,7 @@ LOGGING = {
         },
         'file': {
             'class': 'logging.FileHandler',
-            'filename': BASE_DIR / 'logs' / 'debug.log',
+            'filename': LOGS_DIR / 'debug.log',
             'formatter': 'verbose',
         },
     },
@@ -360,10 +363,6 @@ LOGGING = {
         },
     },
 }
-
-# Create logs directory if it doesn't exist
-LOGS_DIR = BASE_DIR / 'logs'
-LOGS_DIR.mkdir(exist_ok=True)
 
 # External barcode databases (see products/barcode_lookup.py).
 # When a scanned barcode is not in the catalog, the product name is pulled from
