@@ -17,7 +17,7 @@ COPY docker/entrypoint.sh /entrypoint.sh
 COPY core /app
 
 RUN chmod +x /entrypoint.sh \
-    && mkdir -p /app/staticfiles /app/media /app/logs
+    && mkdir -p /app/staticfiles /app/media /app/runtime_logs
 
 EXPOSE 8000
 

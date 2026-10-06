@@ -52,7 +52,7 @@ INSTALLED_APPS = [
     'corsheaders',
     'django_filters',
     'drf_yasg',
-    'djoser',
+    'djoser',   
 
     # Local apps
     'accounts.apps.AccountsConfig',
@@ -328,6 +328,9 @@ DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='noreply@moysklad.com'
 
 
 # Logging
+LOGS_DIR = BASE_DIR / 'runtime_logs'
+LOGS_DIR.mkdir(exist_ok=True)
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
@@ -344,8 +347,7 @@ LOGGING = {
         },
         'file': {
             'class': 'logging.FileHandler',
-            # Пишем в подпапку logs/files, а не рядом с кодом приложения logs/.
-            'filename': BASE_DIR / 'logs' / 'files' / 'debug.log',
+            'filename': LOGS_DIR / 'debug.log',
             'formatter': 'verbose',
         },
     },
@@ -361,10 +363,6 @@ LOGGING = {
         },
     },
 }
-
-# Каталог для лог-файлов (подпапка, чтобы не мешать Django-приложению logs/).
-LOGS_DIR = BASE_DIR / 'logs' / 'files'
-LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 # External barcode databases (see products/barcode_lookup.py).
 # When a scanned barcode is not in the catalog, the product name is pulled from

@@ -44,9 +44,7 @@ services:
     volumes:
       - static_data:/app/staticfiles
       - media_data:/app/media
-      # Логи в подпапке, а не /app/logs целиком — иначе volume прячет
-      # Django-приложение logs/ и бэкенд падает (No module named 'logs.apps').
-      - logs_data:/app/logs/files
+      - logs_data:/app/runtime_logs
     depends_on:
       db:
         condition: service_healthy
@@ -81,5 +79,4 @@ volumes:
   logs_data:
   certbot_www:
   certbot_conf:
-
 

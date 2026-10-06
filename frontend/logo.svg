@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">KAMPA Logo</title>
+  <desc id="desc">Warehouse outline with stock bars and a check mark</desc>
+  <rect width="512" height="512" rx="96" fill="#ffffff"/>
+  <path
+    d="M256 58 92 154v218l48 30V182l116-68 116 68v220l48-30V154L256 58Z"
+    fill="#0b4f63"
+  />
+  <path
+    d="M256 120 134 192v26l92 54 30-18 30 18 92-54v-26L256 120Z"
+    fill="#0b4f63"
+  />
+  <path d="M154 298c0-9 7-16 16-16h32c9 0 16 7 16 16v64l-64-39v-25Z" fill="#ff6b14"/>
+  <path d="M230 244c0-9 7-16 16-16h32c9 0 16 7 16 16v126l-64-38V244Z" fill="#ff6b14"/>
+  <path d="M306 188c0-9 7-16 16-16h32c9 0 16 7 16 16v127l-64 64V188Z" fill="#ff6b14"/>
+  <path
+    d="m145 344 51-33 58 35 112-108c10-10 26-10 36 0l5 6c10 10 10 27 0 37L271 412c-9 9-22 10-32 4l-103-61c-13-8-14-27-1-35Z"
+    fill="#ff6b14"
+  />
+</svg>
