@@ -1,8 +1,9 @@
 import io
+import mimetypes
 from decimal import Decimal, InvalidOperation
 
 from django.db.models.deletion import ProtectedError
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -195,9 +196,22 @@ class CompanyViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        # Загруженное фото QR отдаём как есть: сумму в готовый банковский QR
+        # подставить нельзя, кассир называет её покупателю голосом/на экране.
+        if company.mbank_qr_image:
+            try:
+                image = company.mbank_qr_image.open('rb')
+            except (FileNotFoundError, OSError):
+                return Response(
+                    {'detail': 'Файл QR-кода не найден. Загрузите фото заново в настройках компании.'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            content_type, _ = mimetypes.guess_type(company.mbank_qr_image.name)
+            return FileResponse(image, content_type=content_type or 'image/png')
+
         if not company.mbank_phone:
             return Response(
-                {'detail': 'Номер MBank не указан. Укажите mbank_phone в настройках компании.'},
+                {'detail': 'QR-код не настроен. Загрузите фото QR или укажите номер MBank в настройках компании.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 

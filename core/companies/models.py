@@ -20,6 +20,16 @@ class Company(models.Model):
         blank=True,
         help_text='Номер телефона владельца в формате +996XXXXXXXXX — на этот номер будет генерироваться QR-код для оплаты.',
     )
+    # Готовый QR из приложения банка. Сгенерированный по tel:-номеру QR открывает
+    # форму перевода не во всех приложениях, поэтому кассе нужен именно снимок
+    # банковского QR — если он загружен, он и отдаётся вместо генерации.
+    mbank_qr_image = models.ImageField(
+        'Фото QR-кода для оплаты',
+        upload_to='companies/mbank_qr/',
+        blank=True,
+        null=True,
+        help_text='Скриншот QR-кода из приложения банка. Имеет приоритет над генерацией по номеру.',
+    )
     # Metadata
     description = models.TextField('Описание', blank=True)
     support_notes = models.TextField('Заметки техподдержки', blank=True)

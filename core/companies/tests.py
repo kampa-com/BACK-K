@@ -1,6 +1,21 @@
+import io
+import tempfile
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+
 from accounts.models import User
 from companies.models import Company, CompanyMember
 from utils.testing import TenantApiTestCase
+
+
+def make_png_bytes():
+    """Минимальный валидный PNG — ImageField в DRF проверяет содержимое файла."""
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new('RGB', (8, 8), 'white').save(buf, format='PNG')
+    return buf.getvalue()
 
 
 class CompanyCrudApiTests(TenantApiTestCase):
@@ -305,6 +320,80 @@ class CompanyMbankQrApiTests(TenantApiTestCase):
         response = self.client.get('/api/v1/companies/999999/mbank-qr/')
 
         self.assertEqual(response.status_code, 404)
+
+
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+class CompanyMbankQrUploadTests(TenantApiTestCase):
+    """Загруженное фото QR важнее генерации по номеру: банковские приложения
+    открывают перевод не по любому tel:-коду, поэтому касса должна показывать
+    именно тот QR, который админ выгрузил из банка."""
+
+    def setUp(self):
+        super().setUp()
+        # Детальные ручки компании доступны только участникам: без строки
+        # CompanyMember queryset вьюсета отдаёт 404 даже своему админу.
+        CompanyMember.objects.create(company=self.company, user=self.company_admin, role='owner')
+
+    def upload_qr(self):
+        self.company.mbank_qr_image.save('qr.png', SimpleUploadedFile('qr.png', make_png_bytes()), save=True)
+
+    def test_uploaded_photo_is_returned_instead_of_generated_qr(self):
+        self.upload_qr()
+        self.auth(self.cashier)
+
+        response = self.client.get(f'/api/v1/companies/{self.company.id}/mbank-qr/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b''.join(response.streaming_content), self.company.mbank_qr_image.read())
+
+    def test_uploaded_photo_wins_even_without_mbank_phone(self):
+        self.company.mbank_phone = ''
+        self.company.save(update_fields=['mbank_phone'])
+        self.upload_qr()
+        self.auth(self.cashier)
+
+        response = self.client.get(f'/api/v1/companies/{self.company.id}/mbank-qr/')
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_admin_uploads_photo_through_api(self):
+        self.auth(self.company_admin)
+
+        response = self.client.patch(
+            f'/api/v1/companies/{self.company.id}/',
+            {'mbank_qr_image': SimpleUploadedFile('qr.png', make_png_bytes(), content_type='image/png')},
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.company.refresh_from_db()
+        self.assertTrue(self.company.mbank_qr_image)
+        self.assertIn('/media/companies/mbank_qr/', response.data['mbank_qr_image'])
+
+    def test_admin_clears_photo(self):
+        self.upload_qr()
+        self.auth(self.company_admin)
+
+        response = self.client.patch(
+            f'/api/v1/companies/{self.company.id}/',
+            {'mbank_qr_image': None},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.company.refresh_from_db()
+        self.assertFalse(self.company.mbank_qr_image)
+
+    def test_qr_url_points_to_endpoint_without_mbank_phone(self):
+        self.company.mbank_phone = ''
+        self.company.save(update_fields=['mbank_phone'])
+        self.upload_qr()
+        self.auth(self.company_admin)
+
+        response = self.client.get(f'/api/v1/companies/{self.company.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['mbank_qr_url'].endswith(f'/api/v1/companies/{self.company.id}/mbank-qr/'))
 
 
 class CompanyMemberModelTests(TenantApiTestCase):

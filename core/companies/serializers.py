@@ -25,7 +25,7 @@ class CompanySerializer(serializers.ModelSerializer):
             'id', 'name', 'legal_name', 'inn', 'address', 'phone', 'email',
             'website', 'logo', 'description', 'is_active', 'created_at',
             'updated_at', 'created_by', 'members_count',
-            'mbank_phone', 'mbank_qr_url',
+            'mbank_phone', 'mbank_qr_image', 'mbank_qr_url',
         )
         read_only_fields = ('id', 'created_at', 'updated_at')
 
@@ -33,7 +33,9 @@ class CompanySerializer(serializers.ModelSerializer):
         return obj.members.filter(is_active=True).count()
 
     def get_mbank_qr_url(self, obj):
-        if not obj.mbank_phone:
+        # Загруженное фото имеет приоритет: касса показывает именно его,
+        # генерация по номеру остаётся запасным вариантом.
+        if not obj.mbank_qr_image and not obj.mbank_phone:
             return None
         request = self.context.get('request')
         url = f'/api/v1/companies/{obj.id}/mbank-qr/'
