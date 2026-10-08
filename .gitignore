@@ -82,3 +82,10 @@ Thumbs.db
 
 # Случайная dev-база SQLite (не должна попадать в репозиторий)
 kampa
+
+# Дампы БД и выгрузки с реальными данными — никогда в репозиторий
+/laptop.sql
+/backup*.sql
+/backup*.sql.gz
+/before_*.sql.gz
+/*_export_*.xlsx
