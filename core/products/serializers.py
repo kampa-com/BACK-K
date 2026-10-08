@@ -2,6 +2,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from companies.utils import get_request_company
+from utils.names import name_taken
 from warehouses.models import Stock, StockMovement
 
 from .models import Category, Product, ProductPackage
@@ -34,6 +35,38 @@ class CategorySerializer(serializers.ModelSerializer):
             'children_count',
         )
         read_only_fields = ('id', 'created_at', 'company')
+
+    def validate(self, attrs):
+        # Те же причины, что и у склада: company read-only, поэтому уникальность
+        # названия (unique_together) и принадлежность родителя проверяем вручную —
+        # иначе дубль падал в БД как 500, а родителем можно было взять чужую категорию.
+        if 'name' in attrs:
+            attrs['name'] = ' '.join(attrs['name'].split())
+            if not attrs['name']:
+                raise serializers.ValidationError({'name': 'Введите название категории.'})
+        name = attrs.get('name', getattr(self.instance, 'name', None))
+
+        company = self.instance.company if self.instance is not None else get_request_company(
+            self.context.get('request')
+        )
+        if name and company:
+            exclude_pk = self.instance.pk if self.instance is not None else None
+            if name_taken(Category.objects.filter(company=company), name, exclude_pk):
+                raise serializers.ValidationError({'name': 'Категория с таким названием уже существует.'})
+
+        parent = attrs.get('parent')
+        if parent is not None:
+            if company and parent.company_id != company.id:
+                raise serializers.ValidationError({'parent': 'Родительская категория принадлежит другой компании.'})
+            if self.instance is not None:
+                node = parent
+                while node is not None:
+                    if node.pk == self.instance.pk:
+                        raise serializers.ValidationError(
+                            {'parent': 'Категория не может быть вложена сама в себя.'}
+                        )
+                    node = node.parent
+        return attrs
 
     def create(self, validated_data):
         validated_data.setdefault('company', get_request_company(self.context.get('request')))

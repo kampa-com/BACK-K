@@ -1,4 +1,6 @@
 from django.db.models import Q
+from django.utils.dateparse import parse_date
+from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 
@@ -61,10 +63,42 @@ def apply_ordering(queryset, request, allowed_fields, default_ordering):
     return queryset.order_by(*valid_fields)
 
 
+def int_param(request, name):
+    """Положительное целое из query-параметра (id склада, клиента...) или None, если его нет.
+
+    Мусор вроде ``?warehouse=abc`` раньше долетал до ORM и падал с ValueError — клиент
+    получал 500. Теперь это понятный 400 с названием параметра.
+    """
+    raw = request.query_params.get(name)
+    if raw is None or str(raw).strip() == '':
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ValidationError({name: ['Укажите число — идентификатор.']})
+    if value <= 0 or value > 2 ** 62:
+        raise ValidationError({name: ['Укажите корректный идентификатор.']})
+    return value
+
+
+def date_param(request, name):
+    """Дата YYYY-MM-DD из query-параметра или None; неверный формат — 400, а не 500."""
+    raw = request.query_params.get(name)
+    if not raw:
+        return None
+    try:
+        parsed = parse_date(raw.strip())
+    except ValueError:  # формально верный вид, но такой даты нет (2020-13-45)
+        parsed = None
+    if parsed is None:
+        raise ValidationError({name: ['Дата должна быть в формате ГГГГ-ММ-ДД.']})
+    return parsed
+
+
 def apply_date_range(queryset, request, field_name='date'):
-    exact_date = request.query_params.get('date')
-    date_from = request.query_params.get('date_from')
-    date_to = request.query_params.get('date_to')
+    exact_date = date_param(request, 'date')
+    date_from = date_param(request, 'date_from')
+    date_to = date_param(request, 'date_to')
 
     if exact_date:
         queryset = queryset.filter(**{field_name: exact_date})

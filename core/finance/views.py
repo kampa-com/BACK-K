@@ -240,6 +240,9 @@ class PaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return queryset
 
     def create(self, request, *args, **kwargs):
+        if not hasattr(request.data, 'get'):
+            # Тело-список или строка вместо объекта: .get() ниже упал бы с 500.
+            return Response({'detail': 'Ожидается JSON-объект с полями платежа.'}, status=status.HTTP_400_BAD_REQUEST)
         if request.user.role == 'agent':
             sale_id = request.data.get('sale')
             purchase_id = request.data.get('purchase')

@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
-from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
+from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, int_param, paginate_response
 from utils.tenancy import CompanyScopedMixin, scope_queryset_to_company
 
 from purchases.models import Purchase
@@ -65,7 +65,7 @@ def apply_stock_movement_filters(queryset, request):
     if product_id:
         queryset = queryset.filter(product_id=product_id)
 
-    warehouse_id = request.query_params.get('warehouse')
+    warehouse_id = int_param(request, 'warehouse')
     if warehouse_id:
         queryset = queryset.filter(warehouse_id=warehouse_id)
 
@@ -470,7 +470,7 @@ class WarehouseWorkerDashboardView(APIView):
 
     def get(self, request):
         start_date, end_date = parse_warehouse_dates(request)
-        warehouse_id = request.query_params.get('warehouse')
+        warehouse_id = int_param(request, 'warehouse')
         today = timezone.localdate()
         month_start, month_end = current_month_range()
 
@@ -602,7 +602,7 @@ class WarehouseWorkerReceiptsView(APIView):
 
     def get(self, request):
         start_date, end_date = parse_warehouse_dates(request)
-        warehouse_id = request.query_params.get('warehouse')
+        warehouse_id = int_param(request, 'warehouse')
 
         # См. WarehouseWorkerDashboardView: APIView изолируем вручную.
         movements = scope_queryset_to_company(

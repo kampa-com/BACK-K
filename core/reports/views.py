@@ -18,7 +18,7 @@ from finance.models import Cashbox, EmployeeSalary, Payment
 from products.models import Product
 from purchases.models import Purchase, PurchaseItem
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
-from utils.api import StandardResultsSetPagination, apply_search
+from utils.api import StandardResultsSetPagination, apply_search, int_param
 from utils.helpers import get_date_range
 from utils.tenancy import scope_queryset_to_company
 from warehouses.models import Stock, Warehouse
@@ -251,7 +251,7 @@ def build_excel_response(filename, sheets):
 
 def filter_sales_queryset(request, queryset):
     customer_id = request.query_params.get('customer')
-    warehouse_id = request.query_params.get('warehouse')
+    warehouse_id = int_param(request, 'warehouse')
     sale_type = request.query_params.get('sale_type')
     status_value = request.query_params.get('status')
     delivery_status = request.query_params.get('delivery_status')
@@ -274,7 +274,7 @@ def filter_sales_queryset(request, queryset):
 
 def filter_purchases_queryset(request, queryset):
     supplier_id = request.query_params.get('supplier')
-    warehouse_id = request.query_params.get('warehouse')
+    warehouse_id = int_param(request, 'warehouse')
     status_value = request.query_params.get('status')
 
     if supplier_id:
@@ -287,7 +287,7 @@ def filter_purchases_queryset(request, queryset):
 
 
 def filter_stocks_queryset(request, queryset):
-    warehouse_id = request.query_params.get('warehouse')
+    warehouse_id = int_param(request, 'warehouse')
     product_id = request.query_params.get('product')
 
     if warehouse_id:
@@ -722,8 +722,8 @@ class SalesReportView(APIView):
             user,
             'sale__company',
         )
-        if request.query_params.get('warehouse'):
-            top_products = top_products.filter(sale__warehouse_id=request.query_params.get('warehouse'))
+        if int_param(request, 'warehouse'):
+            top_products = top_products.filter(sale__warehouse_id=int_param(request, 'warehouse'))
         if request.query_params.get('customer'):
             top_products = top_products.filter(sale__customer_id=request.query_params.get('customer'))
         if request.query_params.get('status'):
@@ -804,8 +804,8 @@ class PurchasesReportView(APIView):
             user,
             'purchase__company',
         )
-        if request.query_params.get('warehouse'):
-            top_products = top_products.filter(purchase__warehouse_id=request.query_params.get('warehouse'))
+        if int_param(request, 'warehouse'):
+            top_products = top_products.filter(purchase__warehouse_id=int_param(request, 'warehouse'))
         if request.query_params.get('supplier'):
             top_products = top_products.filter(purchase__supplier_id=request.query_params.get('supplier'))
         if request.query_params.get('status'):
@@ -971,8 +971,8 @@ class ProfitReportView(APIView):
             )
             .order_by('-revenue')
         )
-        if request.query_params.get('warehouse'):
-            rows = rows.filter(sale__warehouse_id=request.query_params.get('warehouse'))
+        if int_param(request, 'warehouse'):
+            rows = rows.filter(sale__warehouse_id=int_param(request, 'warehouse'))
         if request.query_params.get('customer'):
             rows = rows.filter(sale__customer_id=request.query_params.get('customer'))
         rows = filter_profit_rows(request, rows)

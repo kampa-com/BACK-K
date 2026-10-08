@@ -14,7 +14,7 @@ from accounts.permissions import (
     IsManagerOrLogisticsReadOnly,
 )
 from companies.utils import get_request_company
-from utils.api import apply_ordering, apply_search, paginate_response
+from utils.api import apply_ordering, apply_search, int_param, paginate_response
 from utils.tenancy import CompanyScopedMixin, scope_queryset_to_company
 from warehouses.models import Stock, StockMovement, Warehouse
 
@@ -113,7 +113,7 @@ class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             products = products.filter(is_active=True)
         else:
             products = products.filter(is_active=is_active.lower() in {'1', 'true', 'yes'})
-        warehouse_id = request.query_params.get('warehouse')
+        warehouse_id = int_param(request, 'warehouse')
         if warehouse_id:
             products = products.filter(warehouse_id=warehouse_id)
         products = apply_search(products, request, ['name', 'sku', 'barcode', 'description'])
@@ -165,7 +165,7 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return ProductSerializer
 
     def get_queryset(self):
-        warehouse_id = self.request.query_params.get('warehouse')
+        warehouse_id = int_param(self.request, 'warehouse')
         is_active = self.request.query_params.get('is_active')
         stock_filter = Q()
         if warehouse_id:
@@ -302,7 +302,7 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             if total_stock < product.min_stock:
                 products.append(product)
         products_qs = Product.objects.filter(id__in=[product.id for product in products])
-        warehouse_id = request.query_params.get('warehouse')
+        warehouse_id = int_param(request, 'warehouse')
         if warehouse_id:
             products_qs = products_qs.filter(warehouse_id=warehouse_id)
         products_qs = apply_search(products_qs, request, ['name', 'sku', 'barcode', 'description'])
@@ -356,7 +356,7 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         data = dict(serializer.data)
 
         stocks = product.stocks.select_related('warehouse')
-        warehouse_id = request.query_params.get('warehouse')
+        warehouse_id = int_param(request, 'warehouse')
         if warehouse_id:
             stocks = stocks.filter(warehouse_id=warehouse_id)
 

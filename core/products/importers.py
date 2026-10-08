@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
 
-from warehouses.models import Stock
+from warehouses.models import Stock, StockMovement
 
 from .models import Category, Product
 
@@ -18,9 +18,15 @@ COLUMN_ALIASES = {
     'штрих-код': 'barcode',
     'артикул': 'sku',
     'закуп. цена': 'purchase_price',
+    'закупочная цена': 'purchase_price',
     'цена закупки': 'purchase_price',
     'прод. цена': 'selling_price',
+    'продажная цена': 'selling_price',
     'цена продажи': 'selling_price',
+    # Количество на складе: выгрузка остатков UMAG («Кол-во») и наш экспорт («Остаток»).
+    'кол-во': 'quantity',
+    'количество': 'quantity',
+    'остаток': 'quantity',
     'оптовая цена': 'wholesale_price',
     'ед. изм': 'unit',
     'ед. изм.': 'unit',
@@ -49,6 +55,7 @@ class ImportRow:
     selling_price: Decimal = Decimal('0')
     unit: str = 'pcs'
     category: str = ''
+    quantity: Decimal = Decimal('0')
 
 
 @dataclass
@@ -61,6 +68,8 @@ class ImportReport:
     zero_price: list = field(default_factory=list)           # (строка, название)
     errors: list = field(default_factory=list)               # (строка, причина)
     categories_created: list = field(default_factory=list)
+    products_with_stock: int = 0
+    stock_total: Decimal = Decimal('0')
     dry_run: bool = False
 
 
@@ -138,7 +147,8 @@ def read_rows(path):
 
         purchase = _money(record.get('purchase_price'), line, 'Закуп. цена', errors)
         selling = _money(record.get('selling_price'), line, 'Прод. цена', errors)
-        if purchase is None or selling is None:
+        quantity = _money(record.get('quantity'), line, 'Кол-во', errors)
+        if purchase is None or selling is None or quantity is None:
             continue
 
         unit_raw = _clean_text(record.get('unit')).lower()
@@ -151,7 +161,7 @@ def read_rows(path):
         rows.append(ImportRow(
             line=line, name=name, barcode=barcode, sku=_clean_text(record.get('sku'))[:100],
             purchase_price=purchase, selling_price=selling, unit=unit,
-            category=_clean_text(record.get('category')),
+            category=_clean_text(record.get('category')), quantity=quantity,
         ))
     return rows, errors
 
@@ -191,7 +201,9 @@ def import_products(rows, *, company, warehouse, created_by=None, update_existin
 
     with transaction.atomic():
         for row in rows:
-            is_placeholder = row.name.lower() in PLACEHOLDER_NAMES and row.selling_price == 0
+            is_placeholder = (
+                row.name.lower() in PLACEHOLDER_NAMES and row.selling_price == 0 and row.quantity == 0
+            )
             if is_placeholder and not include_placeholders:
                 report.skipped_placeholders.append(row.line)
                 continue
@@ -238,7 +250,18 @@ def import_products(rows, *, company, warehouse, created_by=None, update_existin
                 vip_price=row.selling_price, regional_price=row.selling_price,
                 created_by=created_by,
             )
-            Stock.objects.get_or_create(product=product, warehouse=warehouse)
+            stock, _ = Stock.objects.get_or_create(product=product, warehouse=warehouse)
+            if row.quantity > 0:
+                # Остаток приходом, а не «из воздуха»: в истории движений видно, откуда он взялся.
+                stock.quantity += row.quantity
+                stock.save(update_fields=['quantity', 'updated_at'])
+                StockMovement.objects.create(
+                    product=product, warehouse=warehouse, movement_type='in', quantity=row.quantity,
+                    reference_type='initial_stock', reference_id=stock.id,
+                    note='Начальный остаток при импорте из файла.', created_by=created_by,
+                )
+                report.products_with_stock += 1
+                report.stock_total += row.quantity
             report.created += 1
 
         # Проверка без записи: выполняем всё по-настоящему (так видны и ошибки БД),
@@ -308,6 +331,8 @@ def report_to_dict(report):
     return {
         'dry_run': report.dry_run,
         'created': report.created,
+        'products_with_stock': report.products_with_stock,
+        'stock_total': str(report.stock_total),
         'updated': report.updated,
         'skipped_existing': report.skipped_existing,
         'skipped_placeholders': len(report.skipped_placeholders),

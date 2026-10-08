@@ -7,7 +7,7 @@ from django.db import transaction
 from django.db.models.deletion import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
 from django.utils import timezone
-from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
+from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, int_param, paginate_response
 from utils.tenancy import CompanyScopedMixin
 
 from accounts.models import User
@@ -211,7 +211,7 @@ class PurchaseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         supplier_id = request.query_params.get('supplier')
         if supplier_id:
             purchases = purchases.filter(supplier_id=supplier_id)
-        warehouse_id = request.query_params.get('warehouse')
+        warehouse_id = int_param(request, 'warehouse')
         if warehouse_id:
             purchases = purchases.filter(warehouse_id=warehouse_id)
         purchases = apply_search(purchases, request, ['number', 'supplier__name', 'note', 'warehouse_note'])
@@ -336,7 +336,7 @@ class PurchaseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         supplier_id = request.query_params.get('supplier')
         if supplier_id:
             purchases = purchases.filter(supplier_id=supplier_id)
-        warehouse_id = request.query_params.get('warehouse')
+        warehouse_id = int_param(request, 'warehouse')
         if warehouse_id:
             purchases = purchases.filter(warehouse_id=warehouse_id)
         delivery_type = request.query_params.get('delivery_type')

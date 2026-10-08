@@ -231,7 +231,8 @@ class CompanyViewSet(viewsets.ModelViewSet):
                     {'detail': 'Некорректная сумма.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if parsed_amount <= 0 or parsed_amount > MAX_MONEY:
+            # NaN проходит Decimal(), но любое сравнение с ним бросает InvalidOperation (500).
+            if not parsed_amount.is_finite() or parsed_amount <= 0 or parsed_amount > MAX_MONEY:
                 return Response(
                     {'detail': 'Сумма должна быть больше нуля и не превышать допустимую.'},
                     status=status.HTTP_400_BAD_REQUEST,

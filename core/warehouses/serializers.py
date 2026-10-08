@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from companies.utils import get_request_company
+from utils.names import name_taken
 from utils.tenancy import scope_queryset_to_company
 from .models import Warehouse, Stock, StockMovement
 from products.serializers import ProductListSerializer
@@ -32,6 +33,25 @@ class WarehouseSerializer(serializers.ModelSerializer):
 
     def get_stocks_count(self, obj):
         return obj.stocks.count()
+
+    def validate(self, attrs):
+        # Название склада уникально в пределах компании (unique_together в модели).
+        # company — read-only поле, поэтому DRF сам такую проверку не строит, и повтор
+        # названия долетал до БД и возвращался как 500 вместо понятной ошибки формы.
+        name = attrs.get('name', getattr(self.instance, 'name', None))
+        if 'name' in attrs:
+            name = attrs['name'] = ' '.join(attrs['name'].split())
+            if not name:
+                raise serializers.ValidationError({'name': 'Введите название склада.'})
+
+        company = self.instance.company if self.instance is not None else get_request_company(
+            self.context.get('request')
+        )
+        if name and company:
+            exclude_pk = self.instance.pk if self.instance is not None else None
+            if name_taken(Warehouse.objects.filter(company=company), name, exclude_pk):
+                raise serializers.ValidationError({'name': 'Склад с таким названием уже существует.'})
+        return attrs
 
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user

@@ -276,3 +276,100 @@ class ImportCommandTests(XlsxMixin, TenantApiTestCase):
                 'import_products_xlsx', path, '--company-id', str(self.company.id),
                 '--warehouse-id', str(self.warehouse.id), stdout=StringIO(),
             )
+
+
+STOCK_HEADER = [
+    'Название товара', 'Категория', 'Подкатегория', 'Штрихкод', 'Доп. штрихкоды', 'Кол-во', 'Ед. изм',
+    'Продажная цена', 'Сумма по продаваемой', 'Закупочная цена', 'Сумма по закупочной',
+]
+
+
+def stock_row(name, barcode, quantity, selling=200, purchase=100, category='Футболки'):
+    return [name, category, None, barcode, None, quantity, 'шт', selling, selling * quantity, purchase, purchase * quantity]
+
+
+class WarehouseStockExportTests(XlsxMixin, TenantApiTestCase):
+    """Выгрузка остатков склада UMAG: другие названия колонок и количество."""
+
+    def import_stock(self, rows, **kwargs):
+        parsed, errors = read_rows(self.write_xlsx(rows, header=STOCK_HEADER))
+        return import_products(parsed, company=self.company, warehouse=self.warehouse, read_errors=errors, **kwargs)
+
+    def test_umag_stock_headers_are_recognized(self):
+        rows, errors = read_rows(self.write_xlsx([stock_row('Футболка', '2110000000001', 5, 1450, 780)], header=STOCK_HEADER))
+
+        self.assertEqual(errors, [])
+        row = rows[0]
+        self.assertEqual((row.selling_price, row.purchase_price, row.quantity), (Decimal('1450.00'), Decimal('780.00'), Decimal('5.00')))
+        self.assertEqual(row.category, 'Футболки')
+
+    def test_quantity_becomes_stock_and_incoming_movement(self):
+        from warehouses.models import StockMovement
+
+        report = self.import_stock([stock_row('Куртка', '2110000000002', 7)], created_by=self.manager)
+
+        self.assertEqual((report.created, report.products_with_stock, report.stock_total), (1, 1, Decimal('7.00')))
+        product = Product.objects.get(barcode='2110000000002')
+        self.assertEqual(Stock.objects.get(product=product, warehouse=self.warehouse).quantity, Decimal('7.00'))
+        movement = StockMovement.objects.get(product=product)
+        self.assertEqual((movement.movement_type, movement.quantity, movement.created_by_id), ('in', Decimal('7.00'), self.manager.id))
+
+    def test_zero_quantity_makes_empty_stock_row_without_movement(self):
+        from warehouses.models import StockMovement
+
+        self.import_stock([stock_row('Шапка', '2110000000003', 0)])
+
+        product = Product.objects.get(barcode='2110000000003')
+        self.assertEqual(Stock.objects.get(product=product).quantity, 0)
+        self.assertFalse(StockMovement.objects.filter(product=product).exists())
+
+    def test_fractional_quantity_is_kept(self):
+        self.import_stock([stock_row('Ткань', '2110000000004', Decimal('2.5'))])
+
+        self.assertEqual(Stock.objects.get(product__barcode='2110000000004').quantity, Decimal('2.50'))
+
+    def test_negative_or_bad_quantity_is_row_error_not_fatal(self):
+        report = self.import_stock([
+            stock_row('Хорошая', '1', 3), stock_row('Минус', '2', -4), ['Мусор', None, None, '3', None, 'abc', 'шт', 100, 0, 50, 0],
+        ])
+
+        self.assertEqual(report.created, 1)
+        self.assertEqual(len(report.errors), 2)
+        self.assertFalse(Product.objects.filter(barcode__in=['2', '3']).exists())
+
+    def test_existing_product_stock_is_not_doubled_on_rerun(self):
+        self.import_stock([stock_row('Куртка', '2110000000005', 4)])
+
+        again = self.import_stock([stock_row('Куртка', '2110000000005', 4)])
+
+        self.assertEqual((again.created, again.skipped_existing), (0, 1))
+        self.assertEqual(Stock.objects.get(product__barcode='2110000000005').quantity, Decimal('4.00'))
+
+    def test_placeholder_with_quantity_is_not_skipped(self):
+        report = self.import_stock([stock_row('Новый продукт', '9', 2, selling=0, purchase=0)])
+
+        self.assertEqual((report.created, len(report.skipped_placeholders)), (1, 0))
+
+    def test_dry_run_reports_stock_but_writes_nothing(self):
+        report = self.import_stock([stock_row('Куртка', '6', 9)], dry_run=True)
+
+        self.assertEqual((report.products_with_stock, report.stock_total), (1, Decimal('9.00')))
+        self.assertFalse(Product.objects.filter(barcode='6').exists())
+        self.assertFalse(Stock.objects.filter(product__barcode='6').exists())
+
+    def test_export_roundtrip_keeps_quantities_for_new_company(self):
+        # Файл из «Экспорта» (колонка «Остаток») можно загрузить в другой склад — с остатками.
+        self.import_stock([stock_row('Куртка', '2110000000007', 6)])
+        from products.importers import export_products_xlsx
+
+        path = self.write_xlsx([])
+        with open(path, 'wb') as handle:
+            handle.write(export_products_xlsx(Product.objects.filter(barcode='2110000000007')))
+        other = Company.objects.create(name='Вторая компания')
+        other_wh = Warehouse.objects.create(name='Склад 2', company=other, created_by=self.manager)
+
+        rows, errors = read_rows(path)
+        report = import_products(rows, company=other, warehouse=other_wh, read_errors=errors)
+
+        self.assertEqual((report.created, report.stock_total), (1, Decimal('6.00')))
+        self.assertEqual(Stock.objects.get(product__company=other).quantity, Decimal('6.00'))
