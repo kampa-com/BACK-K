@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Sum
+from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
@@ -137,6 +138,26 @@ class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         return Warehouse.objects.all()
+
+    def destroy(self, request, *args, **kwargs):
+        """Склад с товарами или документами удалить нельзя — это защита данных.
+
+        Без перехвата PROTECT-связь (Product.warehouse и документы) всплывала как 500,
+        а в интерфейсе — безликое «Ошибка при удалении».
+        """
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {
+                    'detail': (
+                        'Склад нельзя удалить: к нему привязаны товары или документы '
+                        '(продажи, закупки). Сделайте склад неактивным или сначала перенесите '
+                        'товары на другой склад.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     @action(detail=True, methods=['get'])
     def stocks(self, request, pk=None):
