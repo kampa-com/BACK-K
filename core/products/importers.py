@@ -69,6 +69,7 @@ class ImportReport:
     errors: list = field(default_factory=list)               # (строка, причина)
     categories_created: list = field(default_factory=list)
     products_with_stock: int = 0
+    negative_stock: int = 0
     stock_total: Decimal = Decimal('0')
     dry_run: bool = False
 
@@ -85,7 +86,7 @@ def _clean_text(value):
     return ' '.join(str(value).split())
 
 
-def _money(value, line, column, errors):
+def _money(value, line, column, errors, allow_negative=False):
     if value is None or value == '':
         return Decimal('0')
     try:
@@ -93,7 +94,7 @@ def _money(value, line, column, errors):
     except InvalidOperation:
         errors.append((line, f'«{column}»: «{value}» — не число'))
         return None
-    if not number.is_finite() or number < 0 or number > MAX_MONEY:
+    if not number.is_finite() or (number < 0 and not allow_negative) or abs(number) > MAX_MONEY:
         errors.append((line, f'«{column}»: недопустимое значение {value}'))
         return None
     return number.quantize(Decimal('0.01'))
@@ -147,7 +148,9 @@ def read_rows(path):
 
         purchase = _money(record.get('purchase_price'), line, 'Закуп. цена', errors)
         selling = _money(record.get('selling_price'), line, 'Прод. цена', errors)
-        quantity = _money(record.get('quantity'), line, 'Кол-во', errors)
+        # Отрицательный остаток бывает в учёте (продали больше, чем оприходовали) —
+        # в выгрузке UMAG так и есть, поэтому количество, в отличие от цен, может быть < 0.
+        quantity = _money(record.get('quantity'), line, 'Кол-во', errors, allow_negative=True)
         if purchase is None or selling is None or quantity is None:
             continue
 
@@ -251,14 +254,27 @@ def import_products(rows, *, company, warehouse, created_by=None, update_existin
                 created_by=created_by,
             )
             stock, _ = Stock.objects.get_or_create(product=product, warehouse=warehouse)
-            if row.quantity > 0:
-                # Остаток приходом, а не «из воздуха»: в истории движений видно, откуда он взялся.
+            if row.quantity != 0:
+                # Остаток записываем движением, а не «из воздуха»: в истории видно, откуда он взялся.
+                old_quantity = stock.quantity
                 stock.quantity += row.quantity
                 stock.save(update_fields=['quantity', 'updated_at'])
+                if row.quantity > 0:
+                    movement_type, note = 'in', 'Начальный остаток при импорте из файла.'
+                else:
+                    # В движениях хранится модуль изменения, а знак восстанавливает история по
+                    # примечанию «Было … Стало …» — так же пишет ручная корректировка остатка.
+                    movement_type = 'adjustment'
+                    note = (
+                        'Начальный остаток при импорте из файла (отрицательный). '
+                        f'Было: qty={old_quantity}, reserved={stock.reserved}. '
+                        f'Стало: qty={stock.quantity}, reserved={stock.reserved}.'
+                    )
+                    report.negative_stock += 1
                 StockMovement.objects.create(
-                    product=product, warehouse=warehouse, movement_type='in', quantity=row.quantity,
-                    reference_type='initial_stock', reference_id=stock.id,
-                    note='Начальный остаток при импорте из файла.', created_by=created_by,
+                    product=product, warehouse=warehouse, movement_type=movement_type,
+                    quantity=abs(row.quantity), reference_type='initial_stock', reference_id=stock.id,
+                    note=note, created_by=created_by,
                 )
                 report.products_with_stock += 1
                 report.stock_total += row.quantity
@@ -332,6 +348,7 @@ def report_to_dict(report):
         'dry_run': report.dry_run,
         'created': report.created,
         'products_with_stock': report.products_with_stock,
+        'negative_stock': report.negative_stock,
         'stock_total': str(report.stock_total),
         'updated': report.updated,
         'skipped_existing': report.skipped_existing,

@@ -76,7 +76,9 @@ class Command(BaseCommand):
         out(self.style.MIGRATE_HEADING(f'{mode}: компания «{company.name}», склад «{warehouse.name}»'))
         out(f'Строк с данными в файле: {total_rows}')
         out(f'  создано товаров:           {report.created}')
-        out(f'  из них с остатком:         {report.products_with_stock} (всего штук: {report.stock_total})')
+        out(f'  из них с остатком:         {report.products_with_stock} (итого штук: {report.stock_total})')
+        if report.negative_stock:
+            out(self.style.WARNING(f'  из них с остатком в минусе: {report.negative_stock} — пополните склад закупкой'))
         out(f'  обновлено цен:             {report.updated}')
         out(f'  уже были (по штрихкоду):   {report.skipped_existing}')
         out(f'  пропущено заготовок:       {len(report.skipped_placeholders)}')

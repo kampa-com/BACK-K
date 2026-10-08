@@ -328,14 +328,47 @@ class WarehouseStockExportTests(XlsxMixin, TenantApiTestCase):
 
         self.assertEqual(Stock.objects.get(product__barcode='2110000000004').quantity, Decimal('2.50'))
 
-    def test_negative_or_bad_quantity_is_row_error_not_fatal(self):
+    def test_garbage_quantity_is_row_error_not_fatal(self):
         report = self.import_stock([
-            stock_row('Хорошая', '1', 3), stock_row('Минус', '2', -4), ['Мусор', None, None, '3', None, 'abc', 'шт', 100, 0, 50, 0],
+            stock_row('Хорошая', '1', 3),
+            ['Мусор', None, None, '3', None, 'abc', 'шт', 100, 0, 50, 0],
+            ['NaN', None, None, '4', None, 'NaN', 'шт', 100, 0, 50, 0],
+            ['Огромное', None, None, '5', None, 10 ** 15, 'шт', 100, 0, 50, 0],
         ])
 
         self.assertEqual(report.created, 1)
-        self.assertEqual(len(report.errors), 2)
-        self.assertFalse(Product.objects.filter(barcode__in=['2', '3']).exists())
+        self.assertEqual(len(report.errors), 3)
+        self.assertFalse(Product.objects.filter(barcode__in=['3', '4', '5']).exists())
+
+    def test_negative_quantity_is_loaded_as_negative_stock_like_in_excel(self):
+        from warehouses.models import StockMovement
+
+        report = self.import_stock(
+            [stock_row('Кепка', '2110000000752', -1), stock_row('Штаны', '2110000000103', -2)],
+            created_by=self.manager,
+        )
+
+        self.assertEqual((report.created, report.negative_stock, report.stock_total), (2, 2, Decimal('-3.00')))
+        self.assertEqual(report.errors, [])
+        stock = Stock.objects.get(product__barcode='2110000000752')
+        self.assertEqual(stock.quantity, Decimal('-1.00'))
+        movement = StockMovement.objects.get(product__barcode='2110000000752')
+        self.assertEqual((movement.movement_type, movement.quantity), ('adjustment', Decimal('1.00')))
+        self.assertIn('Стало: qty=-1.00', movement.note)
+
+    def test_negative_stock_history_can_be_parsed_back(self):
+        from warehouses.history import parse_adjustment_note
+        from warehouses.models import StockMovement
+
+        self.import_stock([stock_row('Кепка', '2110000000752', -4)])
+
+        parsed = parse_adjustment_note(StockMovement.objects.get().note)
+        self.assertEqual((parsed['old_qty'], parsed['new_qty']), (Decimal('0.00'), Decimal('-4.00')))
+
+    def test_mixed_positive_and_negative_net_total(self):
+        report = self.import_stock([stock_row('А', '1', 10), stock_row('Б', '2', -3)])
+
+        self.assertEqual((report.products_with_stock, report.negative_stock, report.stock_total), (2, 1, Decimal('7.00')))
 
     def test_existing_product_stock_is_not_doubled_on_rerun(self):
         self.import_stock([stock_row('Куртка', '2110000000005', 4)])
