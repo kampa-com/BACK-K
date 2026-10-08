@@ -7,6 +7,18 @@ from channels.layers import get_channel_layer
 logger = logging.getLogger(__name__)
 
 
+DEFAULT_RECEIPT_WIDTH = 32  # символов в строке: лента 58 мм; для 80 мм обычно 42–48
+
+
+def parse_receipt_width(value, default=DEFAULT_RECEIPT_WIDTH):
+    """Ширина чека в символах из запроса: целое 24–64, иначе ``default``."""
+    try:
+        width = int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    return width if 24 <= width <= 64 else default
+
+
 def format_receipt_text(sale, line_width=32) -> str:
     """
     Format sale document as monospace plain-text receipt suitable for thermal printers (58mm / 80mm).
@@ -39,7 +51,12 @@ def format_receipt_text(sale, line_width=32) -> str:
     
     # 2. Meta Info
     lines.append(format_row("Чек №:", str(sale.number)))
-    sale_datetime = sale.created_at.strftime("%d.%m.%Y %H:%M") if sale.created_at else timezone.now().strftime("%d.%m.%Y %H:%M")
+    # Время чека — местное: strftime у «сырого» aware-времени печатал бы UTC, на 6 часов
+    # раньше, чем на часах у кассира.
+    created = sale.created_at or timezone.now()
+    if timezone.is_aware(created):
+        created = timezone.localtime(created)
+    sale_datetime = created.strftime("%d.%m.%Y %H:%M")
     lines.append(format_row("Дата/Время:", sale_datetime))
 
     cashier_user = sale.cashier or sale.created_by

@@ -16,7 +16,11 @@ from utils.tenancy import CompanyScopedMixin
 
 from sales.models import Sale, SaleExpense, SaleItem, SaleReturn
 from sales.stock import InsufficientStockError
-from sales.printing import send_sale_receipt_to_printer_async
+from sales.printing import (
+    format_receipt_text,
+    parse_receipt_width,
+    send_sale_receipt_to_printer_async,
+)
 from sales.serializers import (
     SaleSerializer,
     SaleListSerializer,
@@ -320,6 +324,17 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         ])
 
         return Response(SaleSerializer(sale, context={'request': request}).data)
+
+    @action(detail=True, methods=['get'])
+    def receipt(self, request, pk=None):
+        """Текст кассового чека для повторной печати. ``?width=`` — символов в строке (24–64)."""
+        sale = self.get_object()
+        if sale.status == 'cancelled':
+            return Response({'detail': 'Чек отменённой продажи не печатается.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            'number': sale.number,
+            'receipt_text': format_receipt_text(sale, parse_receipt_width(request.query_params.get('width'))),
+        })
 
     @action(detail=True, methods=['get'])
     def invoice(self, request, pk=None):
@@ -707,9 +722,20 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         sale.refresh_from_db()
         from sales.serializers import SaleSerializer as SS
+
+        # Готовый текст чека — касса печатает его сразу в браузере, без отдельной
+        # программы-агента. Сбой форматирования не должен отменять уже принятую оплату.
+        try:
+            receipt_text = format_receipt_text(
+                sale, parse_receipt_width(request.data.get('receipt_width'))
+            ) if sale.status == 'completed' else ''
+        except Exception:  # noqa: BLE001
+            receipt_text = ''
+
         return Response({
             'detail': f'Принято {len(created_payments)} платёж(а/ей) на сумму {total_paying}.',
             'sale': SS(sale, context={'request': request}).data,
+            'receipt_text': receipt_text,
         })
 
 
