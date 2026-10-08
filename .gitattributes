@@ -1,3 +1,6 @@
 * text=auto eol=lf
 *.sh text eol=lf
 docker/entrypoint.sh text eol=lf
+
+# Windows-батники должны оставаться с CRLF, иначе cmd читает их неверно
+*.bat text eol=crlf
