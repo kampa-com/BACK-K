@@ -11,6 +11,9 @@
 # В git remote и в историю команд токен не попадает.
 #
 # Переопределяемые переменные: APP_DIR, BRANCH, GITHUB_USER, TOKEN_FILE, SITE_URL.
+# Тело скрипта обёрнуто в функцию: bash должен прочитать его целиком до запуска. Иначе git pull
+# внутри скрипта подменил бы сам файл, пока он исполняется, и поведение стало бы непредсказуемым.
+main() {
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/kampa/back-k}"
@@ -39,9 +42,21 @@ AUTH="$(printf '%s:%s' "$GITHUB_USER" "$TOKEN" | base64 -w0)"
 git_auth() { git -c "http.extraHeader=Authorization: Basic $AUTH" "$@"; }
 
 # --- рабочая копия --------------------------------------------------------
-# Собранный фронт могли залить через scp: он есть в репозитории, поэтому
-# локальные правки в frontend/ безопасно откатываем — pull привезёт свежую сборку.
-log "Сбрасываю локальные изменения только в frontend/"
+# Фронт заливают с ноутбука через scp (deploy-front.ps1), и это источник правды: в репозитории
+# лежит устаревшая сборка. Раньше скрипт откатывал frontend/ к версии из git, и после каждого
+# обновления на сайте оказывался СТАРЫЙ фронт. Теперь заливку запоминаем и возвращаем после pull.
+FRONT_BACKUP="$(mktemp -d)"
+trap 'rm -rf "$FRONT_BACKUP"' EXIT
+if [ -d frontend ] && [ -n "$(ls -A frontend 2>/dev/null)" ]; then
+  cp -a frontend/. "$FRONT_BACKUP/"
+  HAVE_FRONT_BACKUP=1
+else
+  HAVE_FRONT_BACKUP=0
+fi
+
+# Чтобы pull не споткнулся о «локальные правки» в отслеживаемых файлах frontend/, на время
+# обновления сбрасываем их к версии из git (залитая сборка уже сохранена выше).
+log "Сохраняю залитый фронт и сбрасываю frontend/ на время обновления"
 git checkout -- frontend 2>/dev/null || true
 git clean -fdq frontend 2>/dev/null || true
 
@@ -72,6 +87,15 @@ git checkout "$BRANCH"
 git_auth pull --ff-only origin "$BRANCH"
 NEW="$(git rev-parse --short HEAD)"
 echo "Было: $PREV  ->  стало: $NEW"
+
+# Возвращаем залитый через scp фронт поверх версии из git.
+if [ "$HAVE_FRONT_BACKUP" = "1" ]; then
+  log "Возвращаю залитый фронт"
+  mkdir -p frontend
+  find frontend -mindepth 1 -delete
+  cp -a "$FRONT_BACKUP"/. frontend/
+  chmod -R a+rX frontend
+fi
 
 # --- сборка и запуск ------------------------------------------------------
 log "Пересборка и запуск контейнеров"
@@ -108,3 +132,6 @@ echo "$SITE_URL/api/v1/ -> $api (ждём 401: API жив, нужна автор
 echo "Фронт: $(curl -s --max-time 15 "$SITE_URL/" | grep -o 'index-[A-Za-z0-9_-]*\.js' | head -n1)"
 
 log "Готово. Если браузер показывает старую версию — Ctrl+Shift+R."
+}
+
+main "$@"
