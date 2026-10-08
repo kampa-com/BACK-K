@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -7,7 +9,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.utils import timezone
 from utils.api import apply_date_range, apply_ordering, apply_param_search, apply_search, paginate_response
 from utils.tenancy import CompanyScopedMixin
@@ -652,14 +654,20 @@ class SaleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         # Суммарная оплата
         total_paying = sum(p['amount'] for p in payment_lines)
-        remaining = sale.total_amount - sale.paid_amount
+        # Считаем по записанным платежам, а не по полю paid_amount. Розничный чек при
+        # создании сразу получает paid_amount = итогу (он «не в долг»), хотя денег в кассу
+        # ещё не проведено: касса создаёт чек, а затем платежом через /pay/ фиксирует
+        # оплату, смену и кассу. По paid_amount остаток был бы 0, и каждая оплата на кассе
+        # отклонялась бы как «превышает остаток долга».
+        already_paid = sale.payments.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+        remaining = sale.total_amount - already_paid
 
         if total_paying > remaining:
             return Response(
                 {
                     'detail': (
                         f'Сумма оплаты ({total_paying}) превышает остаток долга ({remaining}). '
-                        f'Итог чека: {sale.total_amount}, уже оплачено: {sale.paid_amount}.'
+                        f'Итог чека: {sale.total_amount}, уже оплачено: {already_paid}.'
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
