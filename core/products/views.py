@@ -1,6 +1,7 @@
 from django.db import transaction
 from django.db.models import Count, DecimalField, Q, Sum, Value
 from django.db.models.functions import Coalesce
+from django.http import HttpResponse
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
@@ -14,10 +15,18 @@ from accounts.permissions import (
 )
 from companies.utils import get_request_company
 from utils.api import apply_ordering, apply_search, paginate_response
-from utils.tenancy import CompanyScopedMixin
-from warehouses.models import Stock, StockMovement
+from utils.tenancy import CompanyScopedMixin, scope_queryset_to_company
+from warehouses.models import Stock, StockMovement, Warehouse
 
 from .barcode_lookup import lookup_with_cache
+from .importers import (
+    ImportFileError,
+    export_products_xlsx,
+    import_products,
+    read_rows,
+    report_to_dict,
+    template_xlsx,
+)
 from .models import Category, Product
 from .serializers import (
     BarcodeReceiveSerializer,
@@ -196,6 +205,80 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         serializer.save(company=company)
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    # ----- импорт / экспорт каталога (Excel) -------------------------------------
+    # Файл содержит закупочные цены, поэтому только руководству: кассиру и агенту
+    # каталог доступен на чтение, но выгружать его целиком им нельзя.
+
+    XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    MAX_IMPORT_BYTES = 5 * 1024 * 1024
+
+    def _xlsx_response(self, content, filename):
+        response = HttpResponse(content, content_type=self.XLSX_TYPE)
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+    @action(detail=False, methods=['get'], url_path='export', permission_classes=[IsAuthenticated, IsManager])
+    def export(self, request):
+        """Скачать каталог своей компании в Excel (активные товары, с остатками)."""
+        products = scope_queryset_to_company(
+            Product.objects.filter(is_active=True).order_by('name'), request.user
+        )
+        return self._xlsx_response(export_products_xlsx(products), 'products.xlsx')
+
+    @action(detail=False, methods=['get'], url_path='import-template', permission_classes=[IsAuthenticated, IsManager])
+    def import_template(self, request):
+        """Пример файла для импорта."""
+        return self._xlsx_response(template_xlsx(), 'products_template.xlsx')
+
+    @action(detail=False, methods=['post'], url_path='import', permission_classes=[IsAuthenticated, IsManager])
+    def import_file(self, request):
+        """Загрузить товары из Excel. ``dry_run=true`` — только показать, что произойдёт.
+
+        multipart/form-data: ``file`` (.xlsx, до 5 МБ), ``warehouse`` (необязателен, если склад
+        у компании один), ``dry_run``, ``update_existing``, ``include_placeholders``.
+        """
+        company, error_response = get_company_for_create(request)
+        if error_response:
+            return error_response
+
+        upload = request.FILES.get('file')
+        if upload is None:
+            return Response({'file': ['Прикрепите файл Excel (.xlsx).']}, status=status.HTTP_400_BAD_REQUEST)
+        if not upload.name.lower().endswith('.xlsx'):
+            return Response({'file': ['Поддерживается только формат .xlsx.']}, status=status.HTTP_400_BAD_REQUEST)
+        if upload.size > self.MAX_IMPORT_BYTES:
+            return Response({'file': ['Файл больше 5 МБ.']}, status=status.HTTP_400_BAD_REQUEST)
+
+        warehouses = Warehouse.objects.filter(company=company)
+        warehouse_id = request.data.get('warehouse')
+        if warehouse_id:
+            try:
+                warehouse = warehouses.filter(pk=int(warehouse_id)).first()
+            except (TypeError, ValueError):
+                warehouse = None
+            if warehouse is None:
+                return Response({'warehouse': ['Склад не найден.']}, status=status.HTTP_400_BAD_REQUEST)
+        elif warehouses.count() == 1:
+            warehouse = warehouses.get()
+        else:
+            return Response({'warehouse': ['Выберите склад.']}, status=status.HTTP_400_BAD_REQUEST)
+
+        def flag(name):
+            return str(request.data.get(name, '')).lower() in {'1', 'true', 'yes', 'on'}
+
+        try:
+            rows, read_errors = read_rows(upload)
+            report = import_products(
+                rows, company=company, warehouse=warehouse, created_by=request.user,
+                update_existing=flag('update_existing'),
+                include_placeholders=flag('include_placeholders'),
+                dry_run=flag('dry_run'), read_errors=read_errors,
+            )
+        except ImportFileError as exc:
+            return Response({'file': [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(report_to_dict(report), status=status.HTTP_200_OK)
 
     def destroy(self, request, *args, **kwargs):
         product = self.get_object()

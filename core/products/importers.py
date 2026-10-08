@@ -1,5 +1,6 @@
 """Импорт каталога товаров из Excel-выгрузки (формат UMAG: «Название товара», «Штрихкод», ...)."""
 from dataclasses import dataclass, field
+from io import BytesIO
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
@@ -245,3 +246,75 @@ def import_products(rows, *, company, warehouse, created_by=None, update_existin
         if dry_run:
             transaction.set_rollback(True)
     return report
+
+
+# ---------------------------------------------------------------- экспорт / шаблон
+
+#: Колонки экспорта совпадают с форматом импорта (и с выгрузкой UMAG), поэтому файл
+#: из «Экспорта» можно отредактировать и загрузить обратно.
+EXPORT_COLUMNS = [
+    'Название товара', 'Штрихкод', 'Артикул', 'Закуп. цена', 'Прод. цена', 'Ед. изм', 'Категория', 'Остаток',
+]
+UNIT_TITLES = {'pcs': 'шт', 'kg': 'кг', 'l': 'л', 'm': 'м', 'm2': 'м²', 'm3': 'м³'}
+
+
+FORMULA_PREFIXES = ('=', '+', '-', '@', chr(9), chr(13))
+
+
+def _safe_cell(value):
+    """Защита от формул: ячейка, начинающаяся с = + - @, в Excel исполняется как формула."""
+    if isinstance(value, str) and value[:1] in FORMULA_PREFIXES:
+        return "'" + value
+    return value
+
+
+def _workbook_bytes(rows):
+    import openpyxl
+
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = 'data'
+    sheet.append(EXPORT_COLUMNS)
+    for row in rows:
+        sheet.append([_safe_cell(value) for value in row])
+    for column, width in zip('ABCDEFGH', (40, 18, 16, 12, 12, 8, 18, 10)):
+        sheet.column_dimensions[column].width = width
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def export_products_xlsx(products):
+    """Каталог в xlsx. ``products`` — queryset уже суженный до компании вызывающим."""
+    from django.db.models import Sum
+
+    rows = []
+    for product in products.select_related('category').annotate(stock_total=Sum('stocks__quantity')):
+        rows.append([
+            product.name, product.barcode, product.sku, float(product.purchase_price),
+            float(product.selling_price), UNIT_TITLES.get(product.unit, 'шт'),
+            product.category.name if product.category else '', float(product.stock_total or 0),
+        ])
+    return _workbook_bytes(rows)
+
+
+def template_xlsx():
+    """Пустой шаблон с одной примерной строкой."""
+    return _workbook_bytes([['Футболка Basic', '2110000000001', 'TSH-01', 600, 1200, 'шт', 'Футболки', 0]])
+
+
+def report_to_dict(report):
+    """Отчёт импорта в виде, пригодном для JSON-ответа."""
+    return {
+        'dry_run': report.dry_run,
+        'created': report.created,
+        'updated': report.updated,
+        'skipped_existing': report.skipped_existing,
+        'skipped_placeholders': len(report.skipped_placeholders),
+        'categories_created': sorted(set(report.categories_created)),
+        'renamed_duplicates': [
+            {'line': line, 'old': old, 'new': new} for line, old, new in report.renamed_duplicates
+        ],
+        'zero_price': [{'line': line, 'name': name} for line, name in report.zero_price],
+        'errors': [{'line': line, 'reason': reason} for line, reason in report.errors],
+    }
