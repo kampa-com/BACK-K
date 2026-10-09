@@ -35,9 +35,11 @@ param(
     # --- Этикетки со штрихкодом (принтер этикеток, язык TSPL; например Xprinter XP-350B) ---
     # Имя принтера этикеток в Windows. Пусто — печать этикеток отключена.
     [string]$LabelPrinter = '',
-    [double]$LabelWidthMm = 40,
+    [double]$LabelWidthMm = 58,
     [double]$LabelHeightMm = 30,
     [double]$LabelGapMm = 2,
+    # Сдвиг рисунка по вертикали, мм: плюс — ниже, минус — выше (если печать не по центру наклейки).
+    [double]$LabelShiftMm = 0,
     [int]$LabelDpi = 203,
     [int]$LabelDensity = 8,
     [int]$LabelDirection = 1,
@@ -361,7 +363,7 @@ function ConvertTo-Tspl($label, [int]$copies) {
     $ascii = [System.Text.Encoding]::ASCII
     $widthBytes = [int][Math]::Ceiling($raster.WidthPx / 8)
     $stream = New-Object System.IO.MemoryStream
-    $head = "SIZE $LabelWidthMm mm,$LabelHeightMm mm`r`nGAP $LabelGapMm mm,0 mm`r`nDIRECTION $LabelDirection`r`nREFERENCE 0,0`r`nOFFSET 0 mm`r`nDENSITY $LabelDensity`r`nCLS`r`nBITMAP 0,0,$widthBytes,$($raster.HeightPx),0,"
+    $head = "SIZE $LabelWidthMm mm,$LabelHeightMm mm`r`nGAP $LabelGapMm mm,0 mm`r`nDIRECTION $LabelDirection`r`nREFERENCE 0,0`r`nOFFSET 0 mm`r`nSHIFT $([int][Math]::Round($LabelShiftMm * $LabelDpi / 25.4))`r`nDENSITY $LabelDensity`r`nCLS`r`nBITMAP 0,0,$widthBytes,$($raster.HeightPx),0,"
     $headBytes = $ascii.GetBytes($head)
     $stream.Write($headBytes, 0, $headBytes.Length)
     $stream.Write($raster.Packed, 0, $raster.Packed.Length)

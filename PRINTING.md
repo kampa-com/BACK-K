@@ -85,8 +85,9 @@ Chrome при первом обращении сайта к агенту мож�
    ```powershell
    .\install-print-agent.ps1 -Printer "POSPrinter POS-80C" -LabelPrinter "Xprinter XP-350B"
    ```
-4. Размер этикетки по умолчанию 40 × 30 мм, зазор 2 мм. Другой размер: добавьте в установку
-   `-ExtraArgs "-LabelWidthMm 58 -LabelHeightMm 40 -LabelGapMm 2"`.
+4. Размер этикетки по умолчанию 58 × 30 мм, зазор 2 мм. Другой размер: добавьте в установку
+   `-ExtraArgs "-LabelWidthMm 40 -LabelHeightMm 30 -LabelGapMm 2"`. Рисунок не по центру по высоте —
+   `-ExtraArgs "-LabelShiftMm 2"` (плюс — ниже, минус — выше).
    Если рисунок «съезжает» на две наклейки (после смены рулона или размера), откалибруйте принтер:
    `.\kampa-print-agent.ps1 -LabelCalibrate -LabelPrinter "Xprinter XP-350B"` — он сам найдёт
    промежутки между наклейками (протянет несколько штук).
