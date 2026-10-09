@@ -51,7 +51,9 @@ param(
     # Напечатать пробную этикетку и выйти.
     [switch]$LabelTest,
     # Сохранить картинку этикетки в PNG (проверка вида без печати).
-    [string]$PreviewTo = ''
+    [string]$PreviewTo = '',
+    # Дополнительные сайты, которым можно печатать (например, свой адрес сервера в десктоп-приложении).
+    [string[]]$ExtraOrigins = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,6 +61,7 @@ $AgentVersion = '1.1'
 $MaxBodyBytes = 65536
 $MaxTextChars = 20000
 $AllowedOrigins = @('https://pos.bsc.kg', 'http://localhost:3000', 'http://127.0.0.1:3000')
+$AllowedOrigins += @($ExtraOrigins | Where-Object { $_ -match '^https?://[^/\s]+$' })
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 # В PowerShell 7 кодовые страницы (866, 1251) нужно подключить явно; в Windows PowerShell они есть.

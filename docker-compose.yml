@@ -63,6 +63,8 @@ services:
       - certbot_www:/var/www/certbot
       - certbot_conf:/etc/letsencrypt
       - ./frontend:/usr/share/nginx/html
+      # Установщик и обновления десктоп-приложения КАМПА (кладёт kampa-desktop/deploy-desktop.ps1)
+      - ./downloads:/usr/share/nginx/downloads:ro
     depends_on:
       - web
 
