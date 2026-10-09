@@ -25,6 +25,8 @@ param(
     # Сколько пустых строк протянуть перед отрезкой, чтобы текст не остался под ножом.
     [int]$FeedLines = 4,
     [switch]$NoCut,
+    # Не отключать режим китайских иероглифов (нужно только для принтеров, где команда FS . мешает).
+    [switch]$KeepChineseMode,
     # Напечатать тестовый чек и завершить.
     [switch]$Test,
     # Вместо печати записать байты в файл (проверка без принтера).
@@ -124,6 +126,11 @@ function ConvertTo-EscPos([string]$text) {
     $write = { param([byte[]]$bytes) $stream.Write($bytes, 0, $bytes.Length) }
 
     & $write ([byte[]](0x1B, 0x40))                 # ESC @        сброс принтера
+    if (-not $KeepChineseMode) {
+        # FS .   выключает режим китайских иероглифов. Китайские принтеры включают его по умолчанию,
+        # и тогда пары русских байт склеиваются в иероглифы («печатает по-китайски»).
+        & $write ([byte[]](0x1C, 0x2E))
+    }
     & $write ([byte[]](0x1B, 0x74, $EscTable))      # ESC t n      кодовая таблица (кириллица)
     & $write ($encoding.GetBytes($clean))
     & $write ([byte[]](0x0A))
