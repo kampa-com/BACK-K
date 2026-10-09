@@ -616,6 +616,9 @@ class DashboardReportView(APIView):
             or Decimal('0.00')
         )
 
+        # Скидки на чеки уменьшают выручку, а значит и прибыль (по позициям они не видны).
+        gross_profit -= aggregate_money(sales, 'discount_amount')
+
         stock_value = (
             for_company(Stock.objects.all(), user, 'warehouse__company')
             .aggregate(
@@ -749,6 +752,8 @@ class SalesReportView(APIView):
                 'sale_type': sale.sale_type,
                 'warehouse_name': sale.warehouse.name,
                 'status': sale.status,
+                'subtotal': serialize_decimal(sale.subtotal),
+                'discount_amount': serialize_decimal(sale.discount_amount),
                 'total_amount': serialize_decimal(sale.total_amount),
                 'paid_amount': serialize_decimal(sale.paid_amount),
                 'balance': serialize_decimal(sale.balance),
@@ -777,6 +782,8 @@ class SalesReportView(APIView):
             'end_date': str(end_date),
             'summary': {
                 'documents_count': sales.count(),
+                'discount_amount': serialize_decimal(aggregate_money(sales, 'discount_amount')),
+                'discounted_count': sales.filter(discount_amount__gt=0).count(),
                 'total_amount': serialize_decimal(aggregate_money(sales, 'total_amount')),
                 'paid_amount': serialize_decimal(aggregate_money(sales, 'paid_amount')),
                 'balance': serialize_decimal(sum((sale.balance for sale in sales), Decimal('0.00'))),
@@ -994,6 +1001,19 @@ class ProfitReportView(APIView):
                 'profit': serialize_decimal(profit),
             })
 
+        # Скидка даётся на весь чек, по товарам её не разложить — вычитаем её из итога.
+        # При отборе по одному товару скидки чеков не учитываются.
+        total_discount = Decimal('0.00')
+        if not request.query_params.get('product') and not (request.query_params.get('search') or '').strip():
+            discounted_sales = for_company(
+                Sale.objects.filter(date__range=(start_date, end_date)), request.user,
+            )
+            if int_param(request, 'warehouse'):
+                discounted_sales = discounted_sales.filter(warehouse_id=int_param(request, 'warehouse'))
+            if request.query_params.get('customer'):
+                discounted_sales = discounted_sales.filter(customer_id=request.query_params.get('customer'))
+            total_discount = aggregate_money(discounted_sales, 'discount_amount')
+
         if is_excel_export(request):
             return build_excel_response('profit_report.xlsx', [
                 ('Profit', items),
@@ -1004,8 +1024,9 @@ class ProfitReportView(APIView):
             'end_date': str(end_date),
             'summary': {
                 'revenue': serialize_decimal(total_revenue),
+                'discount': serialize_decimal(total_discount),
                 'cost': serialize_decimal(total_cost),
-                'profit': serialize_decimal(total_revenue - total_cost),
+                'profit': serialize_decimal(total_revenue - total_discount - total_cost),
             },
             'items': paginated_block(request, items, fallback_to_page=True),
         })

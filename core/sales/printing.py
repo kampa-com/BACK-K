@@ -84,6 +84,10 @@ def format_receipt_text(sale, line_width=32) -> str:
     lines.append(line_divider('-'))
 
     # 4. Totals
+    discount = getattr(sale, 'discount_amount', None) or 0
+    if discount:
+        lines.append(format_row("Сумма:", f"{sale.subtotal:,.2f} сом"))
+        lines.append(format_row("Скидка:", f"-{discount:,.2f} сом"))
     total_str = f"{sale.total_amount:,.2f} сом"
     lines.append(format_row("ИТОГО к оплате:", total_str))
 
@@ -135,6 +139,8 @@ def prepare_sale_data_json(sale) -> dict:
             "name": (cashier_user.get_full_name() or cashier_user.email) if cashier_user else "",
         },
         "customer": sale.customer.name if sale.customer else sale.retail_customer_name,
+        "subtotal": float(sale.subtotal),
+        "discount_amount": float(sale.discount_amount or 0),
         "total_amount": float(sale.total_amount),
         "paid_amount": float(sale.paid_amount),
         "payment_type": sale.payment_type,

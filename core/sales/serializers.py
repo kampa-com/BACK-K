@@ -249,6 +249,7 @@ class SaleSerializer(serializers.ModelSerializer):
     change_due = serializers.ReadOnlyField()
     submitted_to_admin_at = serializers.DateTimeField(read_only=True)
     balance = serializers.ReadOnlyField()
+    subtotal = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     expenses_total = serializers.ReadOnlyField()
     net_amount = serializers.ReadOnlyField()
 
@@ -271,6 +272,7 @@ class SaleSerializer(serializers.ModelSerializer):
             'payment_marked_at', 'payment_marked_amount', 'payment_marked_by', 'payment_marked_by_name',
             'payment_reviewed_at', 'payment_reviewed_by', 'payment_reviewed_by_name',
             'payment_rejection_note',
+            'subtotal', 'discount_amount',
             'total_amount', 'paid_amount', 'balance', 'expenses_total',
             'net_amount', 'note',
             'created_at', 'updated_at', 'submitted_to_admin_at', 'created_by', 'created_by_name',
@@ -394,11 +396,29 @@ class SaleSerializer(serializers.ModelSerializer):
 
         attrs['price_type'] = resolve_sale_price_type(selected_customer, selected_agent)
 
+        items_total = None
         if items_data is not None:
             validate_sale_stock_availability(warehouse, items_data, instance=self.instance)
-            self._validate_total_fits(items_data)
+            items_total = self._validate_total_fits(items_data)
+
+        self._validate_discount(attrs, items_total)
 
         return attrs
+
+    def _validate_discount(self, attrs, items_total):
+        """Скидка на чек: в деньгах, не отрицательная и не больше суммы позиций."""
+        if 'discount_amount' not in attrs:
+            return
+        discount = attrs['discount_amount'] or Decimal('0.00')
+        if discount < 0:
+            raise serializers.ValidationError({'discount_amount': 'Скидка не может быть отрицательной.'})
+        if items_total is None:
+            items_total = self.instance.items_sum() if self.instance else Decimal('0.00')
+        if discount > items_total:
+            raise serializers.ValidationError({
+                'discount_amount': f'Скидка больше суммы чека ({items_total:.2f} сом).'
+            })
+        attrs['discount_amount'] = discount
 
     def _validate_total_fits(self, items_data):
         """Сумма чека обязана влезать в DecimalField(max_digits=12).
@@ -424,6 +444,7 @@ class SaleSerializer(serializers.ModelSerializer):
             total += Decimal(item['quantity']) * Decimal(price)
 
         validate_money_fits(total, field='items', label='Сумма продажи')
+        return total
 
     def create(self, validated_data):
         items_data = validated_data.pop('items', [])
@@ -519,7 +540,7 @@ class SaleSerializer(serializers.ModelSerializer):
                         previous_quantities=previous_quantities,
                         new_quantities=new_quantities,
                     )
-            if items_data is not None:
+            if items_data is not None or 'discount_amount' in validated_data:
                 instance.calculate_total()
 
         return instance
@@ -628,6 +649,7 @@ class SaleListSerializer(serializers.ModelSerializer):
     change_due = serializers.ReadOnlyField()
     submitted_to_admin_at = serializers.DateTimeField(read_only=True)
     balance = serializers.ReadOnlyField()
+    subtotal = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     expenses_total = serializers.ReadOnlyField()
     net_amount = serializers.ReadOnlyField()
     items = PackageAwareSaleItemSerializer(many=True, read_only=True)
@@ -641,7 +663,7 @@ class SaleListSerializer(serializers.ModelSerializer):
             'on_credit', 'price_type', 'price_type_display',
             'delivery_responsible_type', 'delivery_responsible_type_display',
             'assigned_agent_name', 'delivery_status',
-            'delivery_status_display', 'total_amount', 'paid_amount', 'balance',
+            'delivery_status_display', 'subtotal', 'discount_amount', 'total_amount', 'paid_amount', 'balance',
             'expenses_total', 'net_amount', 'unloaded_at', 'unloaded_by_name',
             'payment_marked_at', 'payment_marked_amount', 'payment_marked_by_name',
             'payment_reviewed_at', 'payment_reviewed_by_name', 'submitted_to_admin_at',
@@ -858,7 +880,8 @@ class SaleReturnSerializer(serializers.ModelSerializer):
         }
         for item_data in items_data:
             if item_data.get('price') is None:
-                item_data['price'] = sale_items_by_product[item_data['product'].id].price
+                # По чеку со скидкой возвращаем то, что покупатель реально заплатил.
+                item_data['price'] = sale.discounted_price(sale_items_by_product[item_data['product'].id].price)
             SaleReturnItem.objects.create(sale_return=sale_return, **item_data)
 
         sale_return.calculate_total()
@@ -882,7 +905,9 @@ class SaleReturnSerializer(serializers.ModelSerializer):
             }
             for item_data in items_data:
                 if item_data.get('price') is None:
-                    item_data['price'] = sale_items_by_product[item_data['product'].id].price
+                    item_data['price'] = instance.sale.discounted_price(
+                        sale_items_by_product[item_data['product'].id].price
+                    )
                 SaleReturnItem.objects.create(sale_return=instance, **item_data)
             instance.calculate_total()
 

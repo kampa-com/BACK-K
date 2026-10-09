@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
@@ -161,7 +161,10 @@ class Sale(models.Model):
     )
     payment_rejection_note = models.TextField('Причина отказа оплаты', blank=True)
 
+    # Итог к оплате: сумма позиций минус скидка. От него считаются оплата, сдача, долг и выручка.
     total_amount = models.DecimalField('Сумма', max_digits=12, decimal_places=2, default=0)
+    # Скидка на весь чек в деньгах (кассир вводит, например, 200 сом).
+    discount_amount = models.DecimalField('Скидка', max_digits=12, decimal_places=2, default=0)
     paid_amount = models.DecimalField('Оплачено', max_digits=12, decimal_places=2, default=0)
     # Сколько наличных дал покупатель. Нужно, чтобы посчитать сдачу и чтобы в конце
     # смены было видно, сколько денег реально прошло через руки кассира.
@@ -235,13 +238,31 @@ class Sale(models.Model):
         from counterparties.models import DebtEntry
         DebtEntry.sync_from_sale(self)
 
-    def calculate_total(self):
-        total = self.items.aggregate(
+    def items_sum(self):
+        return self.items.aggregate(
             total=Sum(F('quantity') * F('price'))
-        )['total'] or 0
-        self.total_amount = total
-        self.save(update_fields=['total_amount'])
-        return total
+        )['total'] or Decimal('0.00')
+
+    def calculate_total(self):
+        subtotal = self.items_sum()
+        discount = min(self.discount_amount or Decimal('0.00'), subtotal)
+        self.discount_amount = discount
+        self.total_amount = subtotal - discount
+        self.save(update_fields=['total_amount', 'discount_amount'])
+        return self.total_amount
+
+    @property
+    def subtotal(self):
+        """Сумма позиций до скидки."""
+        return self.total_amount + (self.discount_amount or Decimal('0.00'))
+
+    def discounted_price(self, price):
+        """Цена позиции с учётом скидки на чек (пропорционально) — по ней делается возврат."""
+        price = Decimal(price)
+        if not self.discount_amount or not self.subtotal:
+            return price
+        ratio = self.total_amount / self.subtotal
+        return (price * ratio).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
     def recalculate_paid_amount(self):
         total_paid = self.payments.aggregate(total=Sum('amount'))['total'] or 0

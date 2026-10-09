@@ -36,6 +36,13 @@ def build_shift_report(shift):
     total_revenue = payments.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
     total_receipts = payments.values('sale_id').distinct().count()
 
+    # Скидки по чекам смены (каждый чек считаем один раз, даже если оплачен частями)
+    from sales.models import Sale
+    sale_ids = payments.exclude(sale_id=None).values_list('sale_id', flat=True).distinct()
+    discounted = Sale.objects.filter(id__in=sale_ids, discount_amount__gt=0)
+    discount_total = discounted.aggregate(total=Sum('discount_amount'))['total'] or Decimal('0.00')
+    discount_receipts = discounted.count()
+
     # Только наличные (для сверки ящика)
     cash_revenue = payments.filter(method='cash').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
 
@@ -80,6 +87,8 @@ def build_shift_report(shift):
             if total_receipts else Decimal('0.00')
         ),
         'revenue_by_method': list(by_method.values()),
+        'discount_total': str(discount_total),
+        'discount_receipts': discount_receipts,
         # Наличность в ящике
         'cash_revenue': str(cash_revenue),
         'deposits_total': str(deposits_total),
