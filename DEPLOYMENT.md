@@ -40,7 +40,7 @@ The web container automatically runs:
 python manage.py migrate --noinput
 python manage.py collectstatic --noinput
 ```
-
+ 
 Adminer will be available behind Nginx at:
 
 ```text
