@@ -5,10 +5,13 @@
 .EXAMPLE
   .\install-print-agent.ps1                          # принтер по умолчанию
   .\install-print-agent.ps1 -Printer "Xprinter XP-80C"
+  .\install-print-agent.ps1 -Printer "POSPrinter POS-80C" -LabelPrinter "Xprinter XP-350B"
   .\install-print-agent.ps1 -Uninstall               # убрать из автозапуска и остановить
 #>
 param(
     [string]$Printer = '',
+    # Принтер этикеток со штрихкодом (например "Xprinter XP-350B"). Пусто — этикетки не печатаются.
+    [string]$LabelPrinter = '',
     [string]$ExtraArgs = '',
     [switch]$Uninstall
 )
@@ -34,6 +37,7 @@ if (-not (Test-Path $agent)) { throw "Не найден файл $agent" }
 
 $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File `"$agent`""
 if ($Printer) { $arguments += " -Printer `"$Printer`"" }
+if ($LabelPrinter) { $arguments += " -LabelPrinter `"$LabelPrinter`"" }
 if ($ExtraArgs) { $arguments += " $ExtraArgs" }
 
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)

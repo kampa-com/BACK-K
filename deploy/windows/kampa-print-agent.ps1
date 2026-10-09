@@ -30,11 +30,27 @@ param(
     # Напечатать тестовый чек и завершить.
     [switch]$Test,
     # Вместо печати записать байты в файл (проверка без принтера).
-    [string]$DumpTo = ''
+    [string]$DumpTo = '',
+
+    # --- Этикетки со штрихкодом (принтер этикеток, язык TSPL; например Xprinter XP-350B) ---
+    # Имя принтера этикеток в Windows. Пусто — печать этикеток отключена.
+    [string]$LabelPrinter = '',
+    [double]$LabelWidthMm = 58,
+    [double]$LabelHeightMm = 40,
+    [double]$LabelGapMm = 2,
+    [int]$LabelDpi = 203,
+    [int]$LabelDensity = 8,
+    [int]$LabelDirection = 1,
+    # Если этикетка печатается «негативом» (чёрный фон), добавьте этот ключ.
+    [switch]$InvertBitmap,
+    # Напечатать пробную этикетку и выйти.
+    [switch]$LabelTest,
+    # Сохранить картинку этикетки в PNG (проверка вида без печати).
+    [string]$PreviewTo = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.0'
+$AgentVersion = '1.1'
 $MaxBodyBytes = 65536
 $MaxTextChars = 20000
 $AllowedOrigins = @('https://pos.bsc.kg', 'http://localhost:3000', 'http://127.0.0.1:3000')
@@ -112,6 +128,37 @@ public class KampaRawPrinter
 '@
 }
 
+if (-not ('KampaLabelPack' -as [type])) {
+    Add-Type -TypeDefinition @'
+public static class KampaLabelPack
+{
+    // Пакует 32-битный растр (BGRA) в 1 бит на точку для команды BITMAP принтера этикеток TSPL:
+    // 0 - чёрная точка, 1 - белая. Строка дополняется до целого байта белыми битами.
+    public static byte[] Pack(byte[] bgra, int width, int height, int stride, bool invert)
+    {
+        int rowBytes = (width + 7) / 8;
+        byte[] result = new byte[rowBytes * height];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < rowBytes * 8; x++)
+            {
+                bool black = false;
+                if (x < width)
+                {
+                    int i = y * stride + x * 4;
+                    int luminance = (bgra[i] * 29 + bgra[i + 1] * 150 + bgra[i + 2] * 77) >> 8;
+                    black = luminance < 128;
+                    if (invert) black = !black;
+                }
+                if (!black) result[y * rowBytes + (x >> 3)] |= (byte)(0x80 >> (x & 7));
+            }
+        }
+        return result;
+    }
+}
+'@
+}
+
 function Resolve-PrinterName {
     if ($Printer) { return $Printer }
     $default = Get-CimInstance -ClassName Win32_Printer | Where-Object { $_.Default } | Select-Object -First 1
@@ -167,7 +214,196 @@ function Get-TestReceipt {
     ) -join "`n")
 }
 
+# --- Этикетки со штрихкодом ---------------------------------------------------------------------
+
+$script:EanL = @('0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011')
+$script:EanG = @('0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111')
+$script:EanR = @('1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100')
+$script:EanParity = @('LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL')
+
+# Верный ли EAN-13: 13 цифр и правильная контрольная цифра.
+function Test-Ean13([string]$code) {
+    if ($code -notmatch '^\d{13}$') { return $false }
+    $sum = 0
+    for ($i = 0; $i -lt 12; $i++) { $sum += [int][string]$code[$i] * $(if ($i % 2) { 3 } else { 1 }) }
+    return (((10 - ($sum % 10)) % 10) -eq [int][string]$code[12])
+}
+
+# 95 модулей EAN-13 строкой из 0 и 1 (1 - чёрная полоса).
+function Get-EanModules([string]$code) {
+    $parity = $script:EanParity[[int][string]$code[0]]
+    $bits = '101'
+    for ($i = 1; $i -le 6; $i++) {
+        $digit = [int][string]$code[$i]
+        $bits += $(if ($parity[$i - 1] -eq 'L') { $script:EanL[$digit] } else { $script:EanG[$digit] })
+    }
+    $bits += '01010'
+    for ($i = 7; $i -le 12; $i++) { $bits += $script:EanR[[int][string]$code[$i]] }
+    return $bits + '101'
+}
+
+# Разбивает текст на строки по ширине, лишнее обрезает многоточием.
+function Split-LabelText($graphics, [string]$text, $font, [int]$maxWidth, [int]$maxLines) {
+    $lines = New-Object System.Collections.Generic.List[string]
+    $current = ''
+    foreach ($word in ($text -split '\s+' | Where-Object { $_ })) {
+        $candidate = $(if ($current) { "$current $word" } else { $word })
+        if ($graphics.MeasureString($candidate, $font).Width -le $maxWidth) { $current = $candidate; continue }
+        if ($current) { $lines.Add($current) }
+        $current = $word
+        # слово длиннее строки — режем по символам
+        while ($graphics.MeasureString($current, $font).Width -gt $maxWidth -and $current.Length -gt 1) {
+            $cut = $current.Length - 1
+            while ($cut -gt 1 -and $graphics.MeasureString($current.Substring(0, $cut), $font).Width -gt $maxWidth) { $cut-- }
+            $lines.Add($current.Substring(0, $cut)); $current = $current.Substring($cut)
+        }
+    }
+    if ($current) { $lines.Add($current) }
+    if ($lines.Count -gt $maxLines) {
+        $kept = $lines.GetRange(0, $maxLines)
+        $last = $kept[$maxLines - 1]
+        while ($last.Length -gt 1 -and $graphics.MeasureString("$last…", $font).Width -gt $maxWidth) { $last = $last.Substring(0, $last.Length - 1) }
+        $kept[$maxLines - 1] = "$last…"
+        return $kept
+    }
+    return $lines
+}
+
+# Форматирует цену: 1450 -> «1 450», 99.5 -> «99.5».
+function Format-LabelPrice([string]$price) {
+    $text = ($price -replace ',', '.').Trim()
+    if ($text -notmatch '^\d+(\.\d{1,2})?$') { return $price.Trim() }
+    $parts = $text.Split('.')
+    $int = [string]([System.Numerics.BigInteger]::Parse($parts[0]))
+    $grouped = [regex]::Replace($int, '\B(?=(\d{3})+(?!\d))', ' ')
+    if ($parts.Length -gt 1 -and $parts[1] -notmatch '^0+$') { return "$grouped.$($parts[1])" }
+    return $grouped
+}
+
+# Рисует этикетку и возвращает растр: @{ WidthPx; HeightPx; Packed; Bitmap }.
+function New-LabelRaster($label) {
+    Add-Type -AssemblyName System.Drawing
+    $dotsPerMm = $LabelDpi / 25.4
+    $w = [int][Math]::Round($LabelWidthMm * $dotsPerMm)
+    $h = [int][Math]::Round($LabelHeightMm * $dotsPerMm)
+    $margin = [int][Math]::Round(1.5 * $dotsPerMm)
+
+    $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([System.Drawing.Color]::White)
+    # Без сглаживания: принтер печатает только чёрные и белые точки, серые края дали бы «кашу».
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::SingleBitPerPixelGridFit
+    $black = [System.Drawing.Brushes]::Black
+    $format = New-Object System.Drawing.StringFormat
+    $format.Alignment = [System.Drawing.StringAlignment]::Center
+
+    $nameSize = [Math]::Max(9, [int]($h * 0.075))
+    $nameFont = New-Object System.Drawing.Font('Arial', $nameSize, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+    $y = $margin
+    $lineHeight = [int]($nameSize * 1.2)
+    foreach ($line in (Split-LabelText $g ([string]$label.name) $nameFont ($w - 2 * $margin) 2)) {
+        $g.DrawString($line, $nameFont, $black, (New-Object System.Drawing.RectangleF(0, $y, $w, ($lineHeight + 4))), $format)
+        $y += $lineHeight
+    }
+
+    $barcode = ([string]$label.barcode).Trim()
+    $drawn = $false
+    $digitsSize = [Math]::Max(8, [int]($h * 0.055))
+    $digitsFont = New-Object System.Drawing.Font('Consolas', $digitsSize, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+    $priceTop = $h - [int]($h * 0.27) - $margin
+
+    if (Test-Ean13 $barcode) {
+        $module = [Math]::Max(1, [int][Math]::Floor(($w - 2 * $margin) / 105))
+        $bars = Get-EanModules $barcode
+        $x0 = [int](($w - 95 * $module) / 2)
+        $barTop = $y + [int]($h * 0.02)
+        $barHeight = [Math]::Max(10, $priceTop - $barTop - $digitsSize - 6)
+        for ($i = 0; $i -lt 95; $i++) {
+            if ($bars[$i] -eq '1') { $g.FillRectangle($black, $x0 + $i * $module, $barTop, $module, $barHeight) }
+        }
+        $digits = "$($barcode[0])  $($barcode.Substring(1, 6))  $($barcode.Substring(7, 6))"
+        $g.DrawString($digits, $digitsFont, $black, (New-Object System.Drawing.RectangleF(0, ($barTop + $barHeight + 1), $w, ($digitsSize + 6))), $format)
+        $drawn = $true
+    } elseif ($barcode) {
+        # Не EAN-13 (чужой формат) — печатаем число текстом, чтобы этикетка не вышла пустой.
+        $g.DrawString($barcode, $digitsFont, $black, (New-Object System.Drawing.RectangleF(0, ($y + 8), $w, ($digitsSize + 6))), $format)
+    }
+
+    $priceText = (Format-LabelPrice ([string]$label.price)) + ' ' + $(if ($label.currency) { [string]$label.currency } else { 'сом' })
+    $priceSize = [Math]::Max(12, [int]($h * 0.2))
+    $priceFont = New-Object System.Drawing.Font('Arial', $priceSize, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+    while ($priceSize -gt 12 -and $g.MeasureString($priceText, $priceFont).Width -gt ($w - 2 * $margin)) {
+        $priceSize -= 2
+        $priceFont = New-Object System.Drawing.Font('Arial', $priceSize, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+    }
+    $g.DrawString($priceText, $priceFont, $black, (New-Object System.Drawing.RectangleF(0, $priceTop, $w, ($priceSize + 8))), $format)
+    $g.Dispose()
+
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
+    $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $raw = New-Object byte[] ($data.Stride * $h)
+    [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $raw, 0, $raw.Length)
+    $bmp.UnlockBits($data)
+    $packed = [KampaLabelPack]::Pack($raw, $w, $h, $data.Stride, [bool]$InvertBitmap)
+
+    return @{ WidthPx = $w; HeightPx = $h; Packed = $packed; Bitmap = $bmp; BarcodeDrawn = $drawn }
+}
+
+# Команды TSPL: настройка этикетки, растр, печать нужного числа копий.
+function ConvertTo-Tspl($label, [int]$copies) {
+    $raster = New-LabelRaster $label
+    if ($PreviewTo) { $raster.Bitmap.Save($PreviewTo, [System.Drawing.Imaging.ImageFormat]::Png) }
+    $raster.Bitmap.Dispose()
+
+    $ascii = [System.Text.Encoding]::ASCII
+    $widthBytes = [int][Math]::Ceiling($raster.WidthPx / 8)
+    $stream = New-Object System.IO.MemoryStream
+    $head = "SIZE $LabelWidthMm mm,$LabelHeightMm mm`r`nGAP $LabelGapMm mm,0 mm`r`nDIRECTION $LabelDirection`r`nDENSITY $LabelDensity`r`nCLS`r`nBITMAP 0,0,$widthBytes,$($raster.HeightPx),0,"
+    $headBytes = $ascii.GetBytes($head)
+    $stream.Write($headBytes, 0, $headBytes.Length)
+    $stream.Write($raster.Packed, 0, $raster.Packed.Length)
+    $tail = $ascii.GetBytes("`r`nPRINT 1,$copies`r`n")
+    $stream.Write($tail, 0, $tail.Length)
+    return @{ Bytes = $stream.ToArray(); BarcodeDrawn = $raster.BarcodeDrawn }
+}
+
+function Invoke-LabelPrint($label, [int]$copies) {
+    $tspl = ConvertTo-Tspl $label $copies
+    if ($DumpTo) {
+        [System.IO.File]::WriteAllBytes("$DumpTo.label", $tspl.Bytes)
+    } elseif ($LabelPrinter) {
+        $error = [KampaRawPrinter]::Send($LabelPrinter, $tspl.Bytes, 'KAMPA этикетка')
+        if ($error) { throw $error }
+    }
+    return @{ bytes = $tspl.Bytes.Length; barcodeDrawn = $tspl.BarcodeDrawn }
+}
+
+# Проверка запроса на этикетку: возвращает текст ошибки или $null.
+function Test-LabelRequest($label) {
+    if ($null -eq $label -or $label -isnot [System.Management.Automation.PSCustomObject]) { return 'Нужен JSON с полями name, barcode, price.' }
+    $name = [string]$label.name
+    if ([string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 120) { return 'Название обязательно и не длиннее 120 символов.' }
+    $barcode = [string]$label.barcode
+    if ($barcode -notmatch '^[0-9A-Za-z\-]{1,40}$') { return 'Штрихкод обязателен: только цифры и латинские буквы, до 40 знаков.' }
+    $price = [string]$label.price
+    if ([string]::IsNullOrWhiteSpace($price) -or $price.Length -gt 20) { return 'Цена обязательна и не длиннее 20 знаков.' }
+    if ($null -ne $label.copies) {
+        $n = 0
+        if (-not [int]::TryParse([string]$label.copies, [ref]$n) -or $n -lt 1 -or $n -gt 200) { return 'Количество копий: от 1 до 200.' }
+    }
+    return $null
+}
+
 # ---------------------------------------------------------------------------------------------
+
+if ($LabelTest) {
+    $sample = [pscustomobject]@{ name = 'Футболка Basic Белый M'; price = '1450'; barcode = '2110000001360'; currency = 'сом' }
+    $result = Invoke-LabelPrint $sample 1
+    $where = $(if ($DumpTo) { "файл $DumpTo.label" } elseif ($LabelPrinter) { $LabelPrinter } else { 'никуда (только картинка)' })
+    Write-Host "Пробная этикетка готова ($($result.bytes) байт): $where"
+    if ($PreviewTo) { Write-Host "Картинка: $PreviewTo" }
+    exit 0
+}
 
 if ($DumpTo) {
     $script:PrinterName = '(файл)'
@@ -231,7 +467,7 @@ function Read-HttpRequest([System.Net.Sockets.NetworkStream]$stream) {
 }
 
 function Send-HttpResponse($stream, [int]$status, $payload, [string]$origin) {
-    $reasons = @{ 200 = 'OK'; 204 = 'No Content'; 400 = 'Bad Request'; 403 = 'Forbidden'; 404 = 'Not Found'; 413 = 'Payload Too Large'; 500 = 'Internal Server Error' }
+    $reasons = @{ 200 = 'OK'; 204 = 'No Content'; 400 = 'Bad Request'; 403 = 'Forbidden'; 404 = 'Not Found'; 413 = 'Payload Too Large'; 500 = 'Internal Server Error'; 503 = 'Service Unavailable' }
     $json = if ($null -ne $payload) { $payload | ConvertTo-Json -Compress } else { '' }
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
 
@@ -270,7 +506,7 @@ function Handle-Connection($client) {
         }
 
         if ($request.Method -eq 'GET' -and $request.Path -eq '/health') {
-            Send-HttpResponse $stream 200 @{ ok = $true; printer = $script:PrinterName; version = $AgentVersion } $origin
+            Send-HttpResponse $stream 200 @{ ok = $true; printer = $script:PrinterName; label_printer = $LabelPrinter; version = $AgentVersion } $origin
             return
         }
 
@@ -299,6 +535,35 @@ function Handle-Connection($client) {
             return
         }
 
+        if ($request.Method -eq 'POST' -and $request.Path -eq '/label') {
+            if (-not $originAllowed -or $request.Headers['x-kampa-print'] -ne '1') {
+                Send-HttpResponse $stream 403 @{ error = 'Запрос не разрешён.' } $origin
+                return
+            }
+            if ($request.TooLarge) { Send-HttpResponse $stream 413 @{ error = 'Слишком большой запрос.' } $origin; return }
+            if (-not $LabelPrinter -and -not $DumpTo) {
+                Send-HttpResponse $stream 503 @{ error = 'Принтер этикеток не настроен: запустите агент с параметром -LabelPrinter "Имя принтера".' } $origin
+                return
+            }
+
+            $label = $null
+            try { $label = $request.Body | ConvertFrom-Json } catch { }
+            $problem = Test-LabelRequest $label
+            if ($problem) { Send-HttpResponse $stream 400 @{ error = $problem } $origin; return }
+
+            $copies = 1
+            if ($null -ne $label.copies) { $copies = [int]$label.copies }
+            try {
+                $result = Invoke-LabelPrint $label $copies
+                Write-Host ("{0:HH:mm:ss} этикетка: {1} шт." -f (Get-Date), $copies)
+                Send-HttpResponse $stream 200 @{ ok = $true; copies = $copies; barcode_drawn = $result.barcodeDrawn } $origin
+            } catch {
+                Write-Warning $_.ToString()
+                Send-HttpResponse $stream 500 @{ error = $_.ToString() } $origin
+            }
+            return
+        }
+
         Send-HttpResponse $stream 404 @{ error = 'Не найдено.' } $origin
     } finally {
         $stream.Close()
@@ -316,6 +581,7 @@ try {
 
 Write-Host "Агент печати КАМПА $AgentVersion запущен: http://127.0.0.1:$Port"
 Write-Host "Принтер: $script:PrinterName   Кодировка: CP$CodePage (ESC t $EscTable)"
+if ($LabelPrinter) { Write-Host "Принтер этикеток: $LabelPrinter ($LabelWidthMm x $LabelHeightMm мм)" }
 Write-Host 'Не закрывайте это окно. Для остановки нажмите Ctrl+C.'
 
 while ($true) {
