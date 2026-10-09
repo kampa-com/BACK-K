@@ -35,14 +35,17 @@ param(
     # --- Этикетки со штрихкодом (принтер этикеток, язык TSPL; например Xprinter XP-350B) ---
     # Имя принтера этикеток в Windows. Пусто — печать этикеток отключена.
     [string]$LabelPrinter = '',
-    [double]$LabelWidthMm = 58,
-    [double]$LabelHeightMm = 40,
+    [double]$LabelWidthMm = 40,
+    [double]$LabelHeightMm = 30,
     [double]$LabelGapMm = 2,
     [int]$LabelDpi = 203,
     [int]$LabelDensity = 8,
     [int]$LabelDirection = 1,
     # Если этикетка печатается «негативом» (чёрный фон), добавьте этот ключ.
     [switch]$InvertBitmap,
+    # Калибровка: принтер сам прогоняет ленту и находит промежутки между наклейками (TSPL GAPDETECT).
+    # Нужна один раз после смены рулона/размера, если печать «съезжает» на две наклейки.
+    [switch]$LabelCalibrate,
     # Напечатать пробную этикетку и выйти.
     [switch]$LabelTest,
     # Сохранить картинку этикетки в PNG (проверка вида без печати).
@@ -358,7 +361,7 @@ function ConvertTo-Tspl($label, [int]$copies) {
     $ascii = [System.Text.Encoding]::ASCII
     $widthBytes = [int][Math]::Ceiling($raster.WidthPx / 8)
     $stream = New-Object System.IO.MemoryStream
-    $head = "SIZE $LabelWidthMm mm,$LabelHeightMm mm`r`nGAP $LabelGapMm mm,0 mm`r`nDIRECTION $LabelDirection`r`nDENSITY $LabelDensity`r`nCLS`r`nBITMAP 0,0,$widthBytes,$($raster.HeightPx),0,"
+    $head = "SIZE $LabelWidthMm mm,$LabelHeightMm mm`r`nGAP $LabelGapMm mm,0 mm`r`nDIRECTION $LabelDirection`r`nREFERENCE 0,0`r`nOFFSET 0 mm`r`nDENSITY $LabelDensity`r`nCLS`r`nBITMAP 0,0,$widthBytes,$($raster.HeightPx),0,"
     $headBytes = $ascii.GetBytes($head)
     $stream.Write($headBytes, 0, $headBytes.Length)
     $stream.Write($raster.Packed, 0, $raster.Packed.Length)
@@ -395,6 +398,15 @@ function Test-LabelRequest($label) {
 }
 
 # ---------------------------------------------------------------------------------------------
+
+if ($LabelCalibrate) {
+    if (-not $LabelPrinter) { throw 'Укажите -LabelPrinter "Имя принтера этикеток".' }
+    $calibrate = [System.Text.Encoding]::ASCII.GetBytes("SIZE $LabelWidthMm mm,$LabelHeightMm mm`r`nGAP $LabelGapMm mm,0 mm`r`nGAPDETECT`r`n")
+    $sendError = [KampaRawPrinter]::Send($LabelPrinter, $calibrate, 'KAMPA калибровка')
+    if ($sendError) { throw $sendError }
+    Write-Host "Калибровка отправлена на $LabelPrinter ($LabelWidthMm x $LabelHeightMm мм). Принтер протянет несколько наклеек — это нормально."
+    exit 0
+}
 
 if ($LabelTest) {
     $sample = [pscustomobject]@{ name = 'Футболка Basic Белый M'; price = '1450'; barcode = '2110000001360'; currency = 'сом' }
