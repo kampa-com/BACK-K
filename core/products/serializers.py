@@ -235,6 +235,22 @@ class ProductSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'name': 'Товар с таким названием уже существует.'}
                 )
+
+        # Штрихкод должен однозначно находить товар на кассе. Проверяем только когда его
+        # меняют: у старых данных уже могут быть повторы, и правка названия или цены не должна
+        # из-за этого отклоняться.
+        if 'barcode' in attrs:
+            barcode = attrs['barcode'] = (attrs['barcode'] or '').strip()
+            current = getattr(self.instance, 'barcode', '') if self.instance is not None else ''
+            if barcode and barcode != current and company:
+                taken = Product.objects.filter(company=company, barcode=barcode, is_active=True)
+                if self.instance is not None:
+                    taken = taken.exclude(pk=self.instance.pk)
+                owner = taken.first()
+                if owner is not None:
+                    raise serializers.ValidationError(
+                        {'barcode': f'Этот штрихкод уже у товара «{owner.name}».'}
+                    )
         return attrs
 
     def create(self, validated_data):

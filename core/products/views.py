@@ -27,6 +27,7 @@ from .importers import (
     report_to_dict,
     template_xlsx,
 )
+from .barcodes import next_internal_barcode
 from .models import Category, Product
 from .serializers import (
     BarcodeReceiveSerializer,
@@ -318,6 +319,23 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             ProductListSerializer,
             context=self.get_serializer_context(),
         )
+
+    @action(detail=False, methods=['post'], url_path='generate-barcode')
+    def generate_barcode(self, request):
+        """Свободный внутренний штрихкод (EAN-13) для товара, у которого своего кода нет.
+
+        Не занимает номер: пока товар с этим кодом не сохранён, повторный вызов вернёт тот же
+        код. Дубль при одновременном создании ловит проверка штрихкода при сохранении товара.
+        """
+        company, error_response = get_company_for_create(request)
+        if error_response:
+            return error_response
+
+        try:
+            barcode = next_internal_barcode(company)
+        except OverflowError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'barcode': barcode})
 
     @action(detail=False, methods=['get'], url_path='by-barcode')
     def by_barcode(self, request):
