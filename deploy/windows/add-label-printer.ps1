@@ -51,6 +51,18 @@ if ($existing) {
     exit 0
 }
 
-Add-Printer -Name $Name -DriverName 'Generic / Text Only' -PortName $port
+# Печать идёт сырыми командами (RAW), поэтому драйвер почти не важен. Берём «Generic / Text Only»,
+# если его нет в системе — пробуем добавить, а если не вышло — любой уже установленный.
+$driver = 'Generic / Text Only'
+if (-not (Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) {
+    try { Add-PrinterDriver -Name $driver -ErrorAction Stop } catch { }
+}
+if (-not (Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) {
+    $driver = (Get-PrinterDriver | Where-Object { $_.Name -notmatch 'PDF|Virtual|Kingsoft|Point and Print' } | Select-Object -First 1).Name
+    if (-not $driver) { $driver = (Get-PrinterDriver | Select-Object -First 1).Name }
+    Write-Host "Драйвера «Generic / Text Only» нет, используем «$driver» (для RAW-печати это не важно)."
+}
+
+Add-Printer -Name $Name -DriverName $driver -PortName $port
 Write-Host "Готово: создана очередь «$Name» на порту $port."
 Write-Host "Дальше: .\install-print-agent.ps1 -Printer ""POSPrinter POS-80C"" -LabelPrinter ""$Name"""
