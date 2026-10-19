@@ -1,4 +1,6 @@
 """Повтор названия склада/категории — понятная ошибка 400, а не 500 из базы."""
+from unittest import mock
+
 from companies.models import Company
 from products.models import Category
 from utils.testing import TenantApiTestCase
@@ -17,6 +19,16 @@ class WarehouseUniqueNameTests(TenantApiTestCase):
         self.assertEqual(response.status_code, 400, response.data)
         self.assertIn('уже существует', str(response.data))
         self.assertEqual(Warehouse.objects.filter(company=self.company, name=self.warehouse.name).count(), 1)
+
+    def test_race_past_validation_is_400_not_500(self):
+        # Второй из двух одновременных запросов проходит validate() до вставки первого.
+        self.auth(self.manager)
+
+        with mock.patch('warehouses.serializers.name_taken', return_value=False):
+            response = self.client.post(WAREHOUSES, {'name': self.warehouse.name}, format='json')
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('уже существует', str(response.data))
 
     def test_duplicate_is_case_and_space_insensitive(self):
         self.auth(self.manager)

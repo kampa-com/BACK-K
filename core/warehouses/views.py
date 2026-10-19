@@ -1,11 +1,12 @@
 from decimal import Decimal
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -139,25 +140,49 @@ class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         return Warehouse.objects.all()
 
-    def destroy(self, request, *args, **kwargs):
-        """Склад с товарами или документами удалить нельзя — это защита данных.
+    def perform_create(self, serializer):
+        self._save_unique_name(serializer)
 
-        Без перехвата PROTECT-связь (Product.warehouse и документы) всплывала как 500,
-        а в интерфейсе — безликое «Ошибка при удалении».
+    def perform_update(self, serializer):
+        self._save_unique_name(serializer)
+
+    def _save_unique_name(self, serializer):
+        """Сохранение с защитой от гонки на уникальном названии.
+
+        validate() ловит обычный дубль, но два одновременных запроса (двойной клик
+        «Сохранить») оба проходят проверку, и второй упирался в unique_together → 500.
         """
         try:
-            return super().destroy(request, *args, **kwargs)
+            with transaction.atomic():
+                serializer.save()
+        except IntegrityError:
+            raise ValidationError({'name': 'Склад с таким названием уже существует.'})
+
+    def destroy(self, request, *args, **kwargs):
+        """Пустой склад удаляется, склад с товарами или документами уходит в архив.
+
+        PROTECT-связи (Product.warehouse, продажи, закупки) не дают удалить склад, а
+        терять историю нельзя, поэтому такой склад просто делаем неактивным.
+        """
+        warehouse = self.get_object()
+        try:
+            with transaction.atomic():
+                warehouse.delete()
         except ProtectedError:
+            if warehouse.is_active:
+                warehouse.is_active = False
+                warehouse.save(update_fields=['is_active'])
             return Response(
                 {
+                    'archived': True,
                     'detail': (
                         'Склад нельзя удалить: к нему привязаны товары или документы '
-                        '(продажи, закупки). Сделайте склад неактивным или сначала перенесите '
-                        'товары на другой склад.'
-                    )
+                        '(продажи, закупки). Он перенесён в архив (неактивен).'
+                    ),
                 },
-                status=status.HTTP_400_BAD_REQUEST,
+                status=status.HTTP_200_OK,
             )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=['get'])
     def stocks(self, request, pk=None):

@@ -1,4 +1,4 @@
-"""Удаление склада: пустой удаляется, склад с товарами защищён понятной ошибкой."""
+"""Удаление склада: пустой удаляется, склад с товарами уходит в архив."""
 from companies.models import Company
 from products.models import Product
 from utils.testing import TenantApiTestCase
@@ -18,15 +18,17 @@ class WarehouseDeleteTests(TenantApiTestCase):
         self.assertEqual(response.status_code, 204)
         self.assertFalse(Warehouse.objects.filter(pk=empty.pk).exists())
 
-    def test_warehouse_with_products_gives_400_with_explanation_not_500(self):
+    def test_warehouse_with_products_is_archived_not_deleted(self):
         self.auth(self.manager)
         self.assertTrue(Product.objects.filter(warehouse=self.warehouse).exists())
 
         response = self.client.delete(f'/api/v1/warehouses/{self.warehouse.id}/')
 
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['archived'])
         self.assertIn('нельзя удалить', response.data['detail'])
-        self.assertTrue(Warehouse.objects.filter(pk=self.warehouse.pk).exists())
+        self.warehouse.refresh_from_db()
+        self.assertFalse(self.warehouse.is_active)
         self.assertTrue(Product.objects.filter(warehouse=self.warehouse).exists())
 
     def test_foreign_warehouse_cannot_be_deleted(self):
