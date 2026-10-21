@@ -1,5 +1,10 @@
 const STATIC_CACHE = 'kampa-static-v2';
-const RUNTIME_CACHE = 'kampa-runtime-v2';
+// v3: в v2 под /download/ осталась закешированная страница 404 — смена версии её удаляет.
+const RUNTIME_CACHE = 'kampa-runtime-v3';
+// Адреса, которые отдаёт сервер, а не приложение: файлы для скачивания, админка, медиа.
+// Service worker их не трогает, иначе вместо файла показывалась страница приложения.
+const SERVER_PATHS = ['/api/', '/download/', '/admin/', '/media/', '/static/', '/swagger/', '/redoc/', '/adminer'];
+
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/logo.svg', '/favicon.svg', '/maskable-icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -30,8 +35,8 @@ self.addEventListener('fetch', (event) => {
 
   const requestUrl = new URL(event.request.url);
 
-  // Never cache API responses; they must stay fresh after status changes.
-  if (requestUrl.pathname.startsWith('/api/')) {
+  // API — всегда свежий; файлы и служебные страницы сервера — мимо приложения.
+  if (SERVER_PATHS.some((path) => requestUrl.pathname.startsWith(path))) {
     return;
   }
 
@@ -39,8 +44,13 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(RUNTIME_CACHE).then((cache) => cache.put(event.request, copy));
+          // Кешируем только нормальные HTML-страницы: ошибка или файл в кеше потом
+          // подменяли бы настоящий ответ при плохой связи.
+          const isHtml = (response.headers.get('content-type') || '').includes('text/html');
+          if (response.ok && isHtml) {
+            const copy = response.clone();
+            caches.open(RUNTIME_CACHE).then((cache) => cache.put(event.request, copy));
+          }
           return response;
         })
         .catch(async () => {
