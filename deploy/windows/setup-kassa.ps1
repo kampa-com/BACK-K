@@ -4,9 +4,11 @@
 
 .DESCRIPTION
   1. Копирует агент печати в %LOCALAPPDATA%\KampaPrint (можно запускать с флешки или из «Загрузок»).
-  2. Находит принтер этикеток (XP-350B) и, если нужно, создаёт для него очередь печати.
-  3. Находит чековый принтер (POS-80 / Xprinter и т. п.); если их несколько — спрашивает.
-  4. Ставит агент в автозапуск, запускает и проверяет, что он отвечает.
+  2. Находит все USB-принтеры и заводит для них очереди печати (драйвер производителя не нужен:
+     агент печатает сырыми командами, хватает стандартного "Generic / Text Only").
+  3. Находит принтер этикеток (XP-350B).
+  4. Находит чековый принтер (POS-80 / Xprinter и т. п.); если их несколько — спрашивает.
+  5. Ставит агент в автозапуск, запускает, проверяет, что он отвечает, и печатает тестовый чек.
 
 .EXAMPLE
   .\setup-kassa.ps1
@@ -23,9 +25,9 @@ $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $target = Join-Path $env:LOCALAPPDATA 'KampaPrint'
-$files = 'kampa-print-agent.ps1', 'install-print-agent.ps1', 'add-label-printer.ps1', 'start-print-agent.bat'
+$files = 'kampa-print-agent.ps1', 'install-print-agent.ps1', 'add-label-printer.ps1', 'add-usb-printers.ps1', 'start-print-agent.bat'
 
-Write-Host '==> 1/4 Копирую агент печати в' $target
+Write-Host '==> 1/5 Копирую агент печати в' $target
 New-Item -ItemType Directory -Force -Path $target | Out-Null
 foreach ($file in $files) {
     $source = Join-Path $PSScriptRoot $file
@@ -33,25 +35,20 @@ foreach ($file in $files) {
     if ((Resolve-Path $source).Path -ne (Join-Path $target $file)) { Copy-Item $source $target -Force }
 }
 
-Write-Host '==> 2/4 Принтер этикеток'
+Write-Host '==> 2/5 USB-принтеры'
+# Отдельным процессом, как и остальные шаги со своим exit/throw.
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target 'add-usb-printers.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Не удалось завести очереди для USB-принтеров (см. сообщение выше).' }
+
+Write-Host '==> 3/5 Принтер этикеток'
 if (-not $LabelPrinter) {
-    $labelDevice = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
-        Where-Object { $_.InstanceId -like 'USBPRINT*' -and $_.FriendlyName -match [regex]::Escape($LabelMatch) } |
-        Select-Object -First 1
-    if ($labelDevice) {
-        # Отдельным процессом: внутри скрипта есть exit, который иначе завершил бы и установку.
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target 'add-label-printer.ps1') -Match $LabelMatch -Name $labelDevice.FriendlyName
-        if ($LASTEXITCODE -ne 0) { throw 'Не удалось завести очередь для принтера этикеток (см. сообщение выше).' }
-        $LabelPrinter = $labelDevice.FriendlyName
-    } else {
-        $queue = Get-Printer | Where-Object { $_.Name -match [regex]::Escape($LabelMatch) } | Select-Object -First 1
-        if ($queue) { $LabelPrinter = $queue.Name }
-    }
+    $queue = Get-Printer | Where-Object { $_.Name -match [regex]::Escape($LabelMatch) } | Select-Object -First 1
+    if ($queue) { $LabelPrinter = $queue.Name }
 }
 if ($LabelPrinter) { Write-Host "    Этикетки: $LabelPrinter" }
 else { Write-Host '    Принтер этикеток не найден — этикетки печататься не будут (чеки будут).' }
 
-Write-Host '==> 3/4 Чековый принтер'
+Write-Host '==> 4/5 Чековый принтер'
 if (-not $Printer) {
     $skip = 'PDF|XPS|OneNote|Fax|Факс|WPS|Kingsoft|Virtual|AnyDesk'
     $candidates = @(Get-Printer | Where-Object { $_.Name -notmatch $skip -and $_.Name -ne $LabelPrinter })
@@ -67,11 +64,11 @@ if (-not $Printer) {
     }
 }
 if (-not $Printer) {
-    throw 'Чековый принтер не найден. Подключите его по USB, установите драйвер (он должен появиться в «Принтеры и сканеры») и запустите установку снова.'
+    throw 'Чековый принтер не найден. Включите его, подключите по USB и запустите установку снова. Если не помогло — посмотрите предупреждения на шаге 2/5.'
 }
 Write-Host "    Чеки: $Printer"
 
-Write-Host '==> 4/4 Ставлю агент в автозапуск и запускаю'
+Write-Host '==> 5/5 Ставлю агент в автозапуск и запускаю'
 $installArgs = @{ Printer = $Printer }
 if ($LabelPrinter) { $installArgs.LabelPrinter = $LabelPrinter }
 if ($ExtraArgs) { $installArgs.ExtraArgs = $ExtraArgs }
@@ -84,6 +81,13 @@ for ($i = 0; $i -lt 20 -and -not $health; $i++) {
 }
 if (-not $health) {
     throw 'Агент не ответил. Запустите start-print-agent.bat из папки ' + $target + ' и посмотрите сообщение в окне.'
+}
+
+$answer = Read-Host "    Напечатать тестовый чек на «$Printer»? (Д/н)"
+if ($answer -notmatch '^(н|n)') {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target 'kampa-print-agent.ps1') -Test -Printer $Printer
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'Тестовый чек не напечатался (см. сообщение выше).' }
+    else { Write-Host '    Если чек вышел с кракозябрами — см. раздел «Если что-то не так» в PRINTING.md.' }
 }
 
 Write-Host ''
