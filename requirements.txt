@@ -9,6 +9,9 @@ channels>=4.0.0
 # Static files (админка и DRF отдаются gunicorn'ом, без зависимости от nginx)
 whitenoise>=6.6
 
+# Оформление админки /admin/
+django-jazzmin>=3.0.1
+
 # Authentication
 djangorestframework-simplejwt>=5.3
 djoser>=2.2

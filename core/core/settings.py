@@ -37,6 +37,7 @@ if DEBUG:
 
 INSTALLED_APPS = [
     'daphne',
+    'jazzmin',  # обязательно до admin: подменяет его шаблоны
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -377,3 +378,37 @@ EAN_SEARCH_TOKEN = config('EAN_SEARCH_TOKEN', default='').strip()
 # проверка оплаты. Выключено — оптовая продажа проводится и списывается сразу, как чек.
 # Розница (касса) проводится сразу при любом значении.
 SALES_STAGED_WHOLESALE = config_bool('SALES_STAGED_WHOLESALE', False)
+
+# Оформление админки /admin/ (django-jazzmin)
+JAZZMIN_SETTINGS = {
+    'site_title': 'КАМПА',
+    'site_header': 'КАМПА',
+    'site_brand': 'КАМПА',
+    'welcome_sign': 'Вход в админку КАМПА',
+    'copyright': 'КАМПА',
+    'search_model': ['accounts.User', 'sales.Sale', 'products.Product'],
+    'topmenu_links': [{'name': 'Открыть КАМПУ', 'url': '/', 'new_window': True}],
+    'show_ui_builder': False,
+    'use_google_fonts_cdn': False,
+    'order_with_respect_to': ['sales', 'products', 'counterparties', 'finance', 'purchases', 'accounts', 'logs'],
+    'icons': {
+        'accounts': 'fas fa-users',
+        'accounts.User': 'fas fa-user',
+        'auth.Group': 'fas fa-users-cog',
+        'counterparties.Customer': 'fas fa-address-book',
+        'counterparties.Supplier': 'fas fa-truck',
+        'finance.Cashbox': 'fas fa-cash-register',
+        'finance.Payment': 'fas fa-money-bill',
+        'finance.FinanceTransaction': 'fas fa-exchange-alt',
+        'finance.EmployeeSalary': 'fas fa-wallet',
+        'logs.SystemErrorLog': 'fas fa-bug',
+        'products.Category': 'fas fa-tags',
+        'products.Product': 'fas fa-box',
+        'products.BarcodeCache': 'fas fa-barcode',
+        'purchases.Purchase': 'fas fa-shopping-bag',
+        'purchases.SupplierReturn': 'fas fa-undo',
+        'sales.Sale': 'fas fa-shopping-cart',
+        'sales.SaleReturn': 'fas fa-undo',
+        'sales.SaleExpense': 'fas fa-receipt',
+    },
+}
