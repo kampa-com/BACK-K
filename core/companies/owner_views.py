@@ -4,7 +4,8 @@
 (компании-арендаторов), заводит новых, отключает тех, кто перестал платить,
 управляет их пользователями/паролями, смотрит глубокую аналитику и ошибки.
 """
-from django.db.models import Count, Max, Q, Sum
+from django.db.models import Count, IntegerField, Max, OuterRef, Subquery, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
@@ -15,6 +16,8 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import User
 from accounts.permissions import IsSuperAdmin
+from products.models import Product
+from sales.models import Sale
 from utils.api import paginate_response
 
 from .models import Company
@@ -26,6 +29,17 @@ from .owner_serializers import (
     TenantSupportNotesSerializer,
     TenantImpersonateSerializer,
 )
+
+
+def _per_company(queryset, aggregate):
+    """Агрегат по строкам одной компании отдельным подзапросом.
+
+    Через общий annotate() товары, продажи и сотрудники перемножались: на тысяче
+    товаров и нескольких тысячах продаж список зависал, а выручка завышалась.
+    """
+    return Subquery(
+        queryset.filter(company=OuterRef('pk')).order_by().values('company').annotate(value=aggregate).values('value')
+    )
 
 
 class TenantViewSet(viewsets.GenericViewSet):
@@ -42,11 +56,15 @@ class TenantViewSet(viewsets.GenericViewSet):
 
     def get_queryset(self):
         return Company.objects.prefetch_related('members__user').annotate(
-            staff_count=Count('staff', distinct=True),
-            products_count=Count('products', filter=Q(products__is_active=True), distinct=True),
-            sales_count=Count('sales', distinct=True),
-            revenue=Sum('sales__total_amount', filter=Q(sales__status='completed')),
-            last_sale_at=Max('sales__created_at'),
+            staff_count=Coalesce(_per_company(User.objects.all(), Count('pk')), 0, output_field=IntegerField()),
+            products_count=Coalesce(
+                _per_company(Product.objects.filter(is_active=True), Count('pk')), 0, output_field=IntegerField(),
+            ),
+            sales_count=Coalesce(_per_company(Sale.objects.all(), Count('pk')), 0, output_field=IntegerField()),
+            revenue=_per_company(
+                Sale.objects.filter(status__in=Sale.STOCK_WRITTEN_OFF_STATUSES), Sum('total_amount'),
+            ),
+            last_sale_at=_per_company(Sale.objects.all(), Max('created_at')),
         )
 
     def list(self, request, *args, **kwargs):
@@ -172,7 +190,7 @@ class TenantViewSet(viewsets.GenericViewSet):
 
         # Статистика по продажам
         sales_qs = company.sales.all()
-        revenue_total = sales_qs.filter(status='completed').aggregate(total=Sum('total_amount'))['total'] or 0
+        revenue_total = sales_qs.filter(status__in=Sale.STOCK_WRITTEN_OFF_STATUSES).aggregate(total=Sum('total_amount'))['total'] or 0
         sales_count = sales_qs.count()
         sales_completed = sales_qs.filter(status='completed').count()
         sales_draft = sales_qs.filter(status='draft').count()

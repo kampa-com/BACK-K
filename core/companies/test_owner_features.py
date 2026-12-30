@@ -107,3 +107,27 @@ class SuperAdminOwnerFeaturesTests(APITestCase):
         self.assertEqual(res_response.status_code, status.HTTP_200_OK)
         error_log.refresh_from_db()
         self.assertTrue(error_log.is_resolved)
+
+    def test_tenant_counters_do_not_multiply(self):
+        """Товары, продажи и сотрудники считаются отдельно: выручка не умножается на их число."""
+        from datetime import date
+
+        from products.models import Product
+        from sales.models import Sale
+        from warehouses.models import Warehouse
+
+        warehouse = Warehouse.objects.create(name='Склад', company=self.company)
+        for index in range(3):
+            Product.objects.create(name=f'Товар {index}', sku=f'OWN-{index}', company=self.company)
+        for number, sale_status in (('S-1', 'completed'), ('S-2', 'shipped'), ('S-3', 'draft')):
+            Sale.objects.create(
+                number=number, date=date(2026, 12, 30), company=self.company, warehouse=warehouse,
+                sale_type='retail', status=sale_status, total_amount=100,
+            )
+
+        self.client.force_authenticate(user=self.super_admin)
+        row = self.client.get(f'/api/v1/tenants/{self.company.id}/').data
+
+        self.assertEqual((row['staff_count'], row['products_count'], row['sales_count']), (1, 3, 3))
+        self.assertEqual(row['revenue'], '200.00')
+        self.assertIsNotNone(row['last_sale_at'])
