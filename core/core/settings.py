@@ -372,3 +372,8 @@ LOGGING = {
 # Without the token only the HTML providers work — they are best-effort.
 BARCODE_LOOKUP_ENABLED = config_bool('BARCODE_LOOKUP_ENABLED', True)
 EAN_SEARCH_TOKEN = config('EAN_SEARCH_TOKEN', default='').strip()
+
+# Оптовые продажи по шагам: черновик → подтверждение → выгрузка со склада → доставка →
+# проверка оплаты. Выключено — оптовая продажа проводится и списывается сразу, как чек.
+# Розница (касса) проводится сразу при любом значении.
+SALES_STAGED_WHOLESALE = config_bool('SALES_STAGED_WHOLESALE', False)

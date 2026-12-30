@@ -106,9 +106,9 @@ class UserSerializer(BaseUserSerializer):
             'id', 'email', 'first_name', 'last_name', 'phone', 'full_name',
             'role', 'agent_price_type', 'agent_price_type_display',
             'assigned_customer_ids', 'assigned_customers_count', 'assigned_customers',
-            'is_active', 'date_joined', 'last_login'
+            'is_active', 'date_joined', 'last_login', 'company'
         )
-        read_only_fields = ('id', 'date_joined', 'last_login')
+        read_only_fields = ('id', 'date_joined', 'last_login', 'company')
 
     def get_assigned_customer_ids(self, obj):
         if obj.role != 'agent':

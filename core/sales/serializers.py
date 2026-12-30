@@ -459,6 +459,10 @@ class SaleSerializer(serializers.ModelSerializer):
         assigned_agent = validated_data.get('assigned_agent')
         validated_data['price_type'] = resolve_sale_price_type(customer, assigned_agent)
 
+        staged = Sale(sale_type=validated_data.get('sale_type', 'wholesale')).is_staged
+        if staged:
+            validated_data['status'] = 'draft'
+
         with transaction.atomic():
             sale = Sale.objects.create(**validated_data)
 
@@ -482,8 +486,10 @@ class SaleSerializer(serializers.ModelSerializer):
 
             sale.calculate_total()
 
-            # Продажа завершается сразу: списываем склад и устанавливаем статус completed
-            sale.complete_sale(user)
+            # По шагам — остаётся черновиком: товар спишет склад при выгрузке, оплаты ещё нет.
+            # Иначе продажа завершается сразу: списываем склад, статус completed.
+            if not staged:
+                sale.complete_sale(user)
         return sale
 
     def update(self, instance, validated_data):

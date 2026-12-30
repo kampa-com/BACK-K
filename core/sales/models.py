@@ -305,6 +305,11 @@ class Sale(models.Model):
         DebtEntry.delete_for_source('sale', sale_id)
 
     @property
+    def is_staged(self):
+        """Оптовая продажа идёт по шагам (см. SALES_STAGED_WHOLESALE), а не проводится сразу."""
+        return settings.SALES_STAGED_WHOLESALE and self.sale_type != 'retail'
+
+    @property
     def is_stock_written_off(self):
         return self.unloaded_at is not None
 
@@ -325,6 +330,9 @@ class Sale(models.Model):
     def change_status(self, target_status, user):
         if self.status == 'cancelled':
             raise ValidationError('Нельзя изменить статус отмененной продажи.')
+        if self.is_staged and (self.status in self.FINAL_STATUSES or target_status in self.FINAL_STATUSES):
+            # Завершает продажу проверка оплаты, отменяет — отдельное действие.
+            raise ValidationError('Финальный статус нельзя задать или изменить вручную.')
         if target_status == 'cancelled':
             self.cancel(user)
             return
