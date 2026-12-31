@@ -395,6 +395,28 @@ class CompanyMbankQrUploadTests(TenantApiTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data['mbank_qr_url'].endswith(f'/api/v1/companies/{self.company.id}/mbank-qr/'))
 
+    def test_admin_without_membership_row_manages_his_company_qr(self):
+        CompanyMember.objects.all().delete()
+        other_company, _ = self.other_tenant()
+        self.auth(self.company_admin)
+        url = f'/api/v1/companies/{self.company.id}/'
+
+        uploaded = self.client.patch(
+            url, {'mbank_qr_image': SimpleUploadedFile('qr.png', make_png_bytes(), content_type='image/png')},
+            format='multipart',
+        )
+        self.assertEqual(uploaded.status_code, 200, uploaded.data)
+
+        # Страница настроек берёт компанию из списка — фото должно быть и там.
+        rows = self.client.get('/api/v1/companies/').data['results']
+        self.assertEqual([row['id'] for row in rows], [self.company.id])
+        self.assertIn('/media/companies/mbank_qr/', rows[0]['mbank_qr_image'])
+
+        self.assertEqual(self.client.get(f'/api/v1/companies/{other_company.id}/').status_code, 404)
+        self.assertEqual(self.client.delete(url).status_code, 404)
+        self.auth(self.cashier)
+        self.assertEqual(self.client.patch(url, {'name': 'x'}, format='json').status_code, 404)
+
 
 class CompanyMemberModelTests(TenantApiTestCase):
     def test_membership_never_moves_user_out_of_his_company(self):

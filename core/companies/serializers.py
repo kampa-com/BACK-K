@@ -58,7 +58,7 @@ class CompanyListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Company
-        fields = ('id', 'name', 'inn', 'phone', 'email', 'is_active', 'members_count', 'mbank_phone')
+        fields = ('id', 'name', 'inn', 'phone', 'email', 'is_active', 'members_count', 'mbank_phone', 'mbank_qr_image')
 
     def get_members_count(self, obj):
         return obj.members.filter(is_active=True).count()

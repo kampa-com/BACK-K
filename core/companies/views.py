@@ -2,6 +2,7 @@ import io
 import mimetypes
 from decimal import Decimal, InvalidOperation
 
+from django.db.models import Q
 from django.db.models.deletion import ProtectedError
 from django.http import FileResponse, HttpResponse
 from rest_framework import viewsets, status
@@ -55,6 +56,14 @@ class CompanyViewSet(viewsets.ModelViewSet):
         # Super admin can see all companies
         if user.is_super_admin:
             return Company.objects.all()
+
+        # Администратор работает со своей компанией и без строки CompanyMember:
+        # у давних аккаунтов её нет, и настройки компании (в том числе QR) были
+        # им недоступны. Удалить компанию по-прежнему может только её участник.
+        if user.is_company_admin and user.company_id and self.action != 'destroy':
+            return Company.objects.filter(
+                Q(pk=user.company_id) | Q(pk__in=user.companies.values('pk'))
+            )
 
         # Others can only see companies they belong to
         return user.companies.all()
