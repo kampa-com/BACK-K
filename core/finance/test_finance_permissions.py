@@ -221,6 +221,23 @@ class EmployeeSalaryPermissionTests(TenantApiTestCase):
             EmployeeSalary.objects.get(id=response.data['id']).company_id, self.company.id
         )
 
+    def test_salary_is_accrued_without_cashbox_and_paid_later(self):
+        self.auth(self.accountant)
+        url = '/api/v1/employee-salaries/'
+        payload = {key: value for key, value in self._payload().items() if key != 'cashbox'}
+
+        accrued = self.client.post(url, {**payload, 'status': 'pending'}, format='json')
+        self.assertEqual(accrued.status_code, 201, accrued.data)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+        # Выплатить без кассы нельзя ни сразу, ни потом.
+        self.assertEqual(self.client.post(url, {**payload, 'status': 'paid'}, format='json').status_code, 400)
+        detail = f'{url}{accrued.data["id"]}/'
+        self.assertEqual(self.client.patch(detail, {'status': 'paid'}, format='json').status_code, 400)
+
+        paid = self.client.patch(detail, {'status': 'paid', 'cashbox': self.cashbox.id}, format='json')
+        self.assertEqual(paid.status_code, 200, paid.data)
+
     def test_salaries_are_closed_for_manager_and_agent(self):
         for role in ('manager', 'agent', 'cashier'):
             with self.subTest(role=role):

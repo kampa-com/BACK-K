@@ -362,7 +362,7 @@ class FinanceTransactionSerializer(serializers.ModelSerializer):
 class EmployeeSalarySerializer(serializers.ModelSerializer):
     """Serializer for employee salaries."""
     employee = CompanyScopedPrimaryKeyRelatedField(queryset=User.objects.all())
-    cashbox = CompanyScopedPrimaryKeyRelatedField(queryset=Cashbox.objects.all())
+    cashbox = CompanyScopedPrimaryKeyRelatedField(queryset=Cashbox.objects.all(), required=False, allow_null=True)
     employee_name = serializers.CharField(source='employee.get_full_name', read_only=True)
     cashbox_name = serializers.CharField(source='cashbox.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
@@ -377,6 +377,13 @@ class EmployeeSalarySerializer(serializers.ModelSerializer):
             'created_at', 'updated_at', 'created_by', 'created_by_name'
         )
         read_only_fields = ('id', 'company', 'paid_at', 'created_at', 'updated_at', 'created_by')
+
+    def validate(self, attrs):
+        # Начисленная зарплата кассы ещё не имеет — её выбирают при выплате.
+        value = lambda name: attrs.get(name, getattr(self.instance, name, None))
+        if value('status') == 'paid' and not value('cashbox'):
+            raise serializers.ValidationError({'cashbox': 'Для оплаченной зарплаты нужно выбрать кассу.'})
+        return attrs
 
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user
